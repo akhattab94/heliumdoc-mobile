@@ -60,3 +60,7 @@ Thumbs.db
 *.tgz
 *.tar.gz
 .cache/
+
+# verify skill screenshots
+.verify-shots/
+.verify-checks.mjs
