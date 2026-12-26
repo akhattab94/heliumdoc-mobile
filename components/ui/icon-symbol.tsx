@@ -13,6 +13,10 @@ type MaterialIconName = ComponentProps<typeof MaterialIcons>["name"];
 const MAPPING: Record<string, MaterialIconName> = {
   // Tab bar icons
   "house.fill": "home",
+  "heart.text.square": "health-and-safety",
+  "arrow.triangle.branch": "alt-route",
+  "arrow.right.arrow.left": "swap-horiz",
+  "waveform.path.ecg": "monitor-heart",
   "heart.text.square.fill": "health-and-safety",
   "gift.fill": "card-giftcard",
   "doc.text.fill": "description",

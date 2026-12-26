@@ -35,7 +35,11 @@ Normal text needs at least 4.5 and large text at least 3. Colour never carries m
 
 ### `Pressable` ignores `className`
 
-`lib/_core/nativewind-pressable.ts` switches off `className` on every `Pressable`. Classes put there do nothing, which leaves buttons with no background. Put visual classes on a `View` inside the `Pressable`, or use `style`.
+`lib/_core/nativewind-pressable.ts` switches off `className` on every `Pressable`. Classes put there do nothing, which leaves buttons with no background. Use `TouchableOpacity`, where classes work.
+
+### Web pages are pre-built
+
+A pre-built page does not know the screen width, the time, or the parameters in its link. Size with classes rather than `Dimensions`, and wait for `useHydrated()` before showing anything that depends on a parameter. `Alert.alert` does nothing on the web, so show messages on the screen.
 
 ## Arabic and right-to-left
 

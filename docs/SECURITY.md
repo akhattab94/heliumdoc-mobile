@@ -26,12 +26,12 @@ This repository is public. **Do not list open weaknesses here**; report them pri
 
 | Threat | Rule that stops it |
 |---|---|
-| Signing in as someone else | Check the password or code on every path. Store passwords with argon2 or bcrypt. One-time codes come from a secure random source, expire, and are limited per phone and per IP |
+| Signing in as someone else | Check the password or code on every path. Store passwords with scrypt, argon2 or bcrypt. One-time codes come from a secure random source, expire, and are limited per phone and per IP |
 | Reading or changing another patient's records | Every query on patient data filters by the signed-in user. Test it with two users |
-| Calling internal jobs from outside | `publicProcedure` is only for data anyone may see. Jobs that send messages use a service credential |
-| Another website acting as the patient | Allow only our own origins. Never reflect the caller's origin together with credentials |
-| Paying less, or not at all | The server calculates the amount. Only a signed message from the payment provider marks a booking paid. Card details never touch our screens or server |
-| Taking or blocking slots | A database rule enforces one patient per slot. Check hours and dates on the server. Limit open bookings per patient |
+| Calling internal jobs from outside | `publicProcedure` is only for data anyone may see. Jobs that send messages use `serviceProcedure`, which needs the service token |
+| Another website acting as the patient | Allow only our own origins (`ALLOWED_ORIGINS`), and refuse changes sent from any other site. Never reflect the caller's origin together with credentials |
+| Paying less, or not at all | The server calculates the amount (`shared/pricing.ts`). Only a signed message from the payment provider marks a booking paid. Card details never touch our screens or server |
+| Taking or blocking slots | A database rule enforces one patient per slot. Check hours and dates on the server. Limit open bookings per patient. `server/lib/slots.ts` decides which times are open, for the list and for booking |
 | Reading data from logs | Never log codes, tokens, phone numbers, symptoms or request bodies |
 | Steering an AI agent through a message | The agent can call only booking actions, for the patient in that chat, with the same checks as the app. A person can take over or switch it off |
 | Harm from a wrong health answer | If a symptom service is down, say so and give emergency advice. Never return sample or default results |

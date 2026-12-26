@@ -576,7 +576,11 @@ Available environment variables:
 | Variable | Description |
 |----------|-------------|
 | `DATABASE_URL` | MySQL/TiDB connection string |
-| `JWT_SECRET` | Session signing secret |
+| `JWT_SECRET` | Session signing secret. The server will not start in production without it |
+| `ALLOWED_ORIGINS` | Comma-separated web addresses that may call the API with a patient's session |
+| `INTERNAL_SERVICE_TOKEN` | Lets our own jobs send reminders and referral messages, in the `x-service-token` header |
+| `SMS_WEBHOOK_URL`, `SMS_WEBHOOK_TOKEN` | Where sign-in codes are sent. Phone sign-in stays hidden until the address is set |
+| `TRUST_PROXY_HOPS` | Number of proxies in front of the server (default 1). Sign-in limits depend on it |
 | `VITE_APP_ID` | Manus OAuth app ID |
 | `OAUTH_SERVER_URL` | Manus OAuth backend URL |
 | `VITE_OAUTH_PORTAL_URL` | Manus login portal URL |
@@ -592,6 +596,16 @@ Expo runtime variables (prefixed with `EXPO_PUBLIC_`):
 | `EXPO_PUBLIC_APP_ID` | App ID for OAuth |
 | `EXPO_PUBLIC_API_BASE_URL` | API server URL |
 | `EXPO_PUBLIC_OAUTH_PORTAL_URL` | Login portal URL |
+
+---
+
+## Before migrating a database that has bookings
+
+Migration `0002` lets a slot hold one booking. It fails if two live bookings already share one, so look first:
+
+```bash
+npx tsx scripts/check-double-bookings.ts
+```
 
 ---
 

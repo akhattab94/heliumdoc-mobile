@@ -1,42 +1,9 @@
 import { z } from "zod";
-import { router, publicProcedure, protectedProcedure } from "../_core/trpc";
+import { router, protectedProcedure, serviceProcedure } from "../_core/trpc";
 import { getDb } from "../db";
-import { notifications, appointments, users } from "../../drizzle/schema";
-import { eq, and, lte, gte, isNull, desc } from "drizzle-orm";
+import { notifications, appointments, referrals, users } from "../../drizzle/schema";
+import { eq, and, desc } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
-
-// Expo Push Notification types
-interface ExpoPushMessage {
-  to: string;
-  title: string;
-  body: string;
-  data?: Record<string, any>;
-  sound?: "default" | null;
-  badge?: number;
-  channelId?: string;
-}
-
-// Send push notification via Expo
-async function sendExpoPushNotification(message: ExpoPushMessage): Promise<boolean> {
-  try {
-    const response = await fetch("https://exp.host/--/api/v2/push/send", {
-      method: "POST",
-      headers: {
-        "Accept": "application/json",
-        "Accept-Encoding": "gzip, deflate",
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(message),
-    });
-
-    const result = await response.json();
-    console.log("[Push] Notification sent:", result);
-    return response.ok;
-  } catch (error) {
-    console.error("[Push] Failed to send notification:", error);
-    return false;
-  }
-}
 
 export const notificationsRouter = router({
   // Register device push token
@@ -49,9 +16,7 @@ export const notificationsRouter = router({
       const db = await getDb();
       if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database unavailable" });
 
-      // Store token in user record (we'd need to add a pushToken field to users table)
-      // For now, we'll store it in a notification preferences table or just log it
-      console.log(`[Push] Registered token for user ${ctx.user.id}: ${input.token.substring(0, 20)}...`);
+      // TODO: store the token. Nothing sends push notifications yet.
 
       return { success: true };
     }),
@@ -139,7 +104,7 @@ export const notificationsRouter = router({
   }),
 
   // Send appointment reminder (called by cron job or scheduler)
-  sendAppointmentReminder: publicProcedure
+  sendAppointmentReminder: serviceProcedure
     .input(z.object({
       appointmentId: z.number(),
       reminderType: z.enum(["24h", "1h"]),
@@ -197,16 +162,21 @@ export const notificationsRouter = router({
     }),
 
   // Send referral status notification
-  sendReferralUpdate: publicProcedure
+  sendReferralUpdate: serviceProcedure
     .input(z.object({
       userId: z.number(),
       referralId: z.number(),
       status: z.string(),
-      message: z.string(),
+      message: z.string().min(1).max(500),
     }))
     .mutation(async ({ input }) => {
       const db = await getDb();
       if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database unavailable" });
+
+      const [referral] = await db.select({ patientId: referrals.patientId }).from(referrals).where(eq(referrals.id, input.referralId));
+      if (!referral || referral.patientId !== input.userId) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "That referral does not belong to this patient" });
+      }
 
       const title = "Referral Update";
 
@@ -236,7 +206,6 @@ export const notificationsRouter = router({
     }))
     .mutation(async ({ ctx, input }) => {
       // In a full implementation, store these preferences in a user_preferences table
-      console.log(`[Notifications] Updated preferences for user ${ctx.user.id}:`, input);
       return { success: true };
     }),
 });

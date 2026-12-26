@@ -1,8 +1,54 @@
 import { z } from "zod";
-import { eq, and, desc, gte, lte, sql } from "drizzle-orm";
-import { publicProcedure, protectedProcedure, router } from "../_core/trpc";
+import { TRPCError } from "@trpc/server";
+import { and, asc, count, desc, eq, gte, inArray, ne, sql } from "drizzle-orm";
+import { protectedProcedure, router } from "../_core/trpc";
 import { getDb } from "../db";
+import { isDuplicateEntry } from "../lib/errors";
+import { getOpenSlots, type Slot } from "../lib/slots";
+import { clinicNow } from "../../shared/clinic-time";
+import { CURRENCY, priceVisit } from "../../shared/pricing";
 import { appointments, doctors, hospitals, specialties } from "../../drizzle/schema";
+
+type Db = NonNullable<Awaited<ReturnType<typeof getDb>>>;
+
+const MAX_OPEN_BOOKINGS = 10;
+
+async function requireDb(): Promise<Db> {
+  const db = await getDb();
+  if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database unavailable" });
+  return db;
+}
+
+/** Bookings store their day as midnight UTC, so today's own bookings still count as upcoming. */
+const startOfToday = () => new Date(clinicNow(null).date);
+
+async function requireOwn(db: Db, userId: number, id: number) {
+  const [appointment] = await db
+    .select()
+    .from(appointments)
+    .where(and(eq(appointments.id, id), eq(appointments.userId, userId)))
+    .limit(1);
+  if (!appointment) throw new TRPCError({ code: "NOT_FOUND", message: "Appointment not found" });
+  return appointment;
+}
+
+async function requireOpenSlot(db: Db, doctorId: number, date: string, startTime: string, ignoreId?: number): Promise<Slot> {
+  const slot = (await getOpenSlots(db, doctorId, date, ignoreId)).find((s) => s.startTime === startTime);
+  if (!slot) throw new TRPCError({ code: "CONFLICT", message: "That time is not available. Please choose another." });
+  return slot;
+}
+
+/** Two patients can pass the check above together. The unique index then lets one through and refuses the other. */
+async function holdSlot<T>(write: () => Promise<T>): Promise<T> {
+  try {
+    return await write();
+  } catch (error) {
+    if (isDuplicateEntry(error)) {
+      throw new TRPCError({ code: "CONFLICT", message: "Someone just took that time. Please choose another." });
+    }
+    throw error;
+  }
+}
 
 export const appointmentsRouter = router({
   // List user's appointments
@@ -26,7 +72,7 @@ export const appointmentsRouter = router({
       }
 
       if (input.upcoming) {
-        conditions.push(gte(appointments.appointmentDate, new Date()));
+        conditions.push(gte(appointments.appointmentDate, startOfToday()), ne(appointments.status, "cancelled"));
       }
 
       // Get total count
@@ -64,7 +110,7 @@ export const appointmentsRouter = router({
         .leftJoin(hospitals, eq(appointments.hospitalId, hospitals.id))
         .leftJoin(specialties, eq(doctors.specialtyId, specialties.id))
         .where(and(...conditions))
-        .orderBy(desc(appointments.appointmentDate))
+        .orderBy(...(input.upcoming ? [asc(appointments.appointmentDate), asc(appointments.startTime)] : [desc(appointments.appointmentDate)]))
         .limit(input.limit)
         .offset(input.offset);
 
@@ -122,196 +168,89 @@ export const appointmentsRouter = router({
   book: protectedProcedure
     .input(
       z.object({
-        doctorId: z.number(),
-        date: z.string(), // YYYY-MM-DD
-        startTime: z.string(), // HH:MM
+        doctorId: z.number().int(),
+        date: z.string().max(10), // YYYY-MM-DD
+        startTime: z.string().max(5), // HH:MM
         consultationType: z.enum(["clinic", "video"]),
-        notes: z.string().optional(),
+        notes: z.string().max(1000).optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
-      const db = await getDb();
-      if (!db) throw new Error("Database not available");
+      const db = await requireDb();
 
-      // Get doctor info
-      const doctorResult = await db
+      const [doctor] = await db
         .select()
         .from(doctors)
-        .where(eq(doctors.id, input.doctorId))
+        .where(and(eq(doctors.id, input.doctorId), eq(doctors.isActive, true)))
         .limit(1);
-
-      if (doctorResult.length === 0) {
-        throw new Error("Doctor not found");
+      if (!doctor) throw new TRPCError({ code: "NOT_FOUND", message: "This doctor is not taking bookings." });
+      if (input.consultationType === "video" && !doctor.videoConsultEnabled) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "This doctor does not offer video visits." });
       }
 
-      const doctor = doctorResult[0];
-
-      // Calculate end time (30 min slots)
-      const startParts = input.startTime.split(":").map(Number);
-      const endMinutes = startParts[0] * 60 + startParts[1] + 30;
-      const endTime = `${Math.floor(endMinutes / 60).toString().padStart(2, "0")}:${(endMinutes % 60).toString().padStart(2, "0")}`;
-
-      // Calculate fees
-      const consultationFee = input.consultationType === "video" && doctor.videoConsultationFee
-        ? doctor.videoConsultationFee
-        : doctor.consultationFee;
-      const serviceFee = 25; // Fixed service fee
-      const totalAmount = consultationFee + serviceFee;
-
-      // Check for conflicts
-      const appointmentDate = new Date(input.date);
-      const existingAppointments = await db
-        .select()
+      // Stops one account from holding slots that other patients need.
+      const [open] = await db
+        .select({ n: count() })
         .from(appointments)
-        .where(
-          and(
-            eq(appointments.doctorId, input.doctorId),
-            eq(appointments.appointmentDate, appointmentDate),
-            eq(appointments.startTime, input.startTime),
-            eq(appointments.status, "confirmed")
-          )
-        );
-
-      if (existingAppointments.length > 0) {
-        throw new Error("This time slot is already booked");
+        .where(and(eq(appointments.userId, ctx.user.id), inArray(appointments.status, ["pending", "confirmed"]), gte(appointments.appointmentDate, startOfToday())));
+      if (open.n >= MAX_OPEN_BOOKINGS) {
+        throw new TRPCError({
+          code: "FORBIDDEN",
+          message: `You already have ${MAX_OPEN_BOOKINGS} upcoming bookings. Cancel one before booking another.`,
+        });
       }
 
-      // Create appointment
-      const result = await db.insert(appointments).values({
-        userId: ctx.user.id,
-        doctorId: input.doctorId,
-        hospitalId: doctor.hospitalId,
-        appointmentDate,
-        startTime: input.startTime,
-        endTime,
-        consultationType: input.consultationType,
-        status: "confirmed",
-        consultationFee,
-        serviceFee,
-        totalAmount,
-        notes: input.notes,
-      });
+      const slot = await requireOpenSlot(db, input.doctorId, input.date, input.startTime);
+      const price = priceVisit(doctor, input.consultationType);
+      const [created] = await holdSlot(() =>
+        db.insert(appointments).values({
+          userId: ctx.user.id,
+          doctorId: doctor.id,
+          hospitalId: doctor.hospitalId,
+          appointmentDate: new Date(input.date),
+          ...slot,
+          consultationType: input.consultationType,
+          status: "confirmed",
+          ...price,
+          notes: input.notes,
+        }),
+      );
 
-      return {
-        id: Number(result[0].insertId),
-        message: "Appointment booked successfully",
-      };
+      return { id: created.insertId, date: input.date, ...slot, ...price, currency: CURRENCY };
     }),
 
   // Cancel an appointment
   cancel: protectedProcedure
-    .input(
-      z.object({
-        id: z.number(),
-        reason: z.string().optional(),
-      })
-    )
+    .input(z.object({ id: z.number().int(), reason: z.string().max(1000).optional() }))
     .mutation(async ({ ctx, input }) => {
-      const db = await getDb();
-      if (!db) throw new Error("Database not available");
-
-      // Verify ownership
-      const existing = await db
-        .select()
-        .from(appointments)
-        .where(
-          and(
-            eq(appointments.id, input.id),
-            eq(appointments.userId, ctx.user.id)
-          )
-        )
-        .limit(1);
-
-      if (existing.length === 0) {
-        throw new Error("Appointment not found");
+      const db = await requireDb();
+      const existing = await requireOwn(db, ctx.user.id, input.id);
+      if (existing.status !== "confirmed" && existing.status !== "pending") {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "This appointment can no longer be cancelled." });
       }
-
-      if (existing[0].status === "cancelled") {
-        throw new Error("Appointment is already cancelled");
-      }
-
-      if (existing[0].status === "completed") {
-        throw new Error("Cannot cancel a completed appointment");
-      }
-
-      // Update appointment
       await db
         .update(appointments)
-        .set({
-          status: "cancelled",
-          cancelReason: input.reason,
-        })
+        .set({ status: "cancelled", cancelReason: input.reason })
         .where(eq(appointments.id, input.id));
-
       return { success: true, message: "Appointment cancelled successfully" };
     }),
 
   // Reschedule an appointment
   reschedule: protectedProcedure
-    .input(
-      z.object({
-        id: z.number(),
-        date: z.string(),
-        startTime: z.string(),
-      })
-    )
+    .input(z.object({ id: z.number().int(), date: z.string().max(10), startTime: z.string().max(5) }))
     .mutation(async ({ ctx, input }) => {
-      const db = await getDb();
-      if (!db) throw new Error("Database not available");
-
-      // Verify ownership
-      const existing = await db
-        .select()
-        .from(appointments)
-        .where(
-          and(
-            eq(appointments.id, input.id),
-            eq(appointments.userId, ctx.user.id)
-          )
-        )
-        .limit(1);
-
-      if (existing.length === 0) {
-        throw new Error("Appointment not found");
+      const db = await requireDb();
+      const existing = await requireOwn(db, ctx.user.id, input.id);
+      if (existing.status !== "confirmed" && existing.status !== "pending") {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "This appointment can no longer be moved." });
       }
-
-      if (existing[0].status !== "confirmed" && existing[0].status !== "pending") {
-        throw new Error("Cannot reschedule this appointment");
-      }
-
-      // Calculate end time
-      const startParts = input.startTime.split(":").map(Number);
-      const endMinutes = startParts[0] * 60 + startParts[1] + 30;
-      const endTime = `${Math.floor(endMinutes / 60).toString().padStart(2, "0")}:${(endMinutes % 60).toString().padStart(2, "0")}`;
-
-      // Check for conflicts
-      const appointmentDate = new Date(input.date);
-      const conflicts = await db
-        .select()
-        .from(appointments)
-        .where(
-          and(
-            eq(appointments.doctorId, existing[0].doctorId),
-            eq(appointments.appointmentDate, appointmentDate),
-            eq(appointments.startTime, input.startTime),
-            eq(appointments.status, "confirmed")
-          )
-        );
-
-      if (conflicts.length > 0) {
-        throw new Error("This time slot is already booked");
-      }
-
-      // Update appointment
-      await db
-        .update(appointments)
-        .set({
-          appointmentDate,
-          startTime: input.startTime,
-          endTime,
-        })
-        .where(eq(appointments.id, input.id));
-
+      const slot = await requireOpenSlot(db, existing.doctorId, input.date, input.startTime, existing.id);
+      await holdSlot(() =>
+        db
+          .update(appointments)
+          .set({ appointmentDate: new Date(input.date), ...slot })
+          .where(eq(appointments.id, input.id)),
+      );
       return { success: true, message: "Appointment rescheduled successfully" };
     }),
 });

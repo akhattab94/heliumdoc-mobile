@@ -1,4 +1,5 @@
 export const themeColors: {
+  primaryDark: { light: string; dark: string };
   primary: { light: string; dark: string };
   background: { light: string; dark: string };
   surface: { light: string; dark: string };

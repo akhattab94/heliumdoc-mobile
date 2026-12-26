@@ -1,444 +1,267 @@
 import { useState } from "react";
 import {
-  Text,
-  View,
-  TextInput,
-  TouchableOpacity,
+  ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
-  ActivityIndicator,
-  Alert,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+  type TextInputProps,
 } from "react-native";
-import { useRouter } from "expo-router";
+import { useQueryClient } from "@tanstack/react-query";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import { ScreenContainer } from "@/components/screen-container";
 import { IconSymbol } from "@/components/ui/icon-symbol";
 import { useColors } from "@/hooks/use-colors";
-import { trpc } from "@/lib/trpc";
 import * as Auth from "@/lib/_core/auth";
+import { useHydrated } from "@/hooks/use-hydrated";
+import { trpc } from "@/lib/trpc";
 
 type AuthMode = "phone" | "email" | "register";
 
+const COUNTRY_CODES = [
+  { code: "+974", country: "Qatar" },
+  { code: "+971", country: "UAE" },
+];
+
+type SignInResult = {
+  sessionToken: string;
+  user: {
+    id: number;
+    openId: string;
+    name: string | null;
+    email: string | null;
+    loginMethod: string | null;
+    lastSignedIn: Date;
+  };
+};
+
+function Field({ label, ...props }: TextInputProps & { label: string }) {
+  const colors = useColors();
+  return (
+    <View>
+      <Text className="text-foreground font-medium mb-2">{label}</Text>
+      <TextInput
+        accessibilityLabel={label}
+        className="bg-surface border border-border rounded-xl px-4 py-3 text-foreground text-base"
+        placeholderTextColor={colors.muted}
+        {...props}
+      />
+    </View>
+  );
+}
+
+function SubmitButton({ title, loading, onPress }: { title: string; loading: boolean; onPress: () => void }) {
+  return (
+    <TouchableOpacity
+      accessibilityRole="button"
+      accessibilityLabel={title}
+      className="bg-primaryDark py-4 rounded-xl items-center"
+      onPress={onPress}
+      disabled={loading}
+    >
+      {loading ? <ActivityIndicator color="#fff" /> : <Text className="text-white font-semibold text-lg">{title}</Text>}
+    </TouchableOpacity>
+  );
+}
+
 export default function LoginScreen() {
   const router = useRouter();
-  const colors = useColors();
-  const [mode, setMode] = useState<AuthMode>("phone");
+  // "back" returns the patient to what they were doing, such as an unfinished booking.
+  const params = useLocalSearchParams<{ back?: string }>();
+  const back = useHydrated() && !!params.back;
+  const queryClient = useQueryClient();
+  const methods = trpc.auth.methods.useQuery();
+  const [mode, setMode] = useState<AuthMode>("email");
   const [phone, setPhone] = useState("");
-  const [countryCode, setCountryCode] = useState("+974");
+  const [countryCode, setCountryCode] = useState(COUNTRY_CODES[0].code);
   const [otp, setOtp] = useState("");
   const [otpSent, setOtpSent] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
 
-  // Phone OTP mutations
   const requestOTP = trpc.auth.requestPhoneOTP.useMutation();
   const verifyOTP = trpc.auth.verifyPhoneOTP.useMutation();
-  
-  // Email mutations
   const loginEmail = trpc.auth.loginWithEmail.useMutation();
   const registerEmail = trpc.auth.registerWithEmail.useMutation();
 
-  const handleRequestOTP = async () => {
-    if (!phone || phone.length < 8) {
-      Alert.alert("Error", "Please enter a valid phone number");
-      return;
-    }
+  const modes: { id: AuthMode; title: string }[] = [
+    ...(methods.data?.phone ? [{ id: "phone" as const, title: "Phone" }] : []),
+    { id: "email", title: "Email" },
+    { id: "register", title: "Register" },
+  ];
 
+  const leave = () => (back && router.canGoBack() ? router.back() : router.replace("/(tabs)"));
+
+  // Messages appear on the screen itself: Alert does nothing on the web.
+  const run = async (action: () => Promise<void>) => {
+    setError("");
+    setNotice("");
     setLoading(true);
     try {
-      const result = await requestOTP.mutateAsync({
-        phone: phone.replace(/\s/g, ""),
-        countryCode,
-      });
-
-      if (result.success) {
-        setOtpSent(true);
-        // For demo, show OTP in alert
-        if (result.demoOTP) {
-          Alert.alert("Demo OTP", `Your OTP is: ${result.demoOTP}`);
-        } else {
-          Alert.alert("Success", "OTP sent to your phone");
-        }
-      }
-    } catch (error: any) {
-      Alert.alert("Error", error.message || "Failed to send OTP");
+      await action();
+    } catch (e) {
+      const message = e instanceof Error ? e.message : "";
+      // Validation errors arrive as JSON, and network errors are written for developers.
+      setError(message && !/^[[{]|fetch|network|JSON/i.test(message) ? message : "We couldn't do that. Check your details and connection, then try again.");
     } finally {
       setLoading(false);
     }
   };
 
-  const handleVerifyOTP = async () => {
-    if (!otp || otp.length !== 6) {
-      Alert.alert("Error", "Please enter a valid 6-digit OTP");
-      return;
-    }
-
-    setLoading(true);
-    try {
-      const result = await verifyOTP.mutateAsync({
-        phone: phone.replace(/\s/g, ""),
-        countryCode,
-        otp,
-        name: name || undefined,
-      });
-
-      if (result.success && result.sessionToken) {
-        await Auth.setSessionToken(result.sessionToken);
-        if (result.user) {
-          await Auth.setUserInfo({
-            id: result.user.id,
-            openId: result.user.openId,
-            name: result.user.name,
-            email: result.user.email,
-            loginMethod: result.user.loginMethod || "phone",
-            lastSignedIn: new Date(result.user.lastSignedIn || Date.now()),
-          });
-        }
-        router.replace("/(tabs)");
-      }
-    } catch (error: any) {
-      Alert.alert("Error", error.message || "Invalid OTP");
-    } finally {
-      setLoading(false);
-    }
+  const finish = async ({ sessionToken, user }: SignInResult) => {
+    await Auth.setSessionToken(sessionToken);
+    await Auth.setUserInfo({
+      id: user.id,
+      openId: user.openId,
+      name: user.name,
+      email: user.email,
+      loginMethod: user.loginMethod,
+      lastSignedIn: new Date(user.lastSignedIn),
+    });
+    await queryClient.invalidateQueries();
+    leave();
   };
 
-  const handleEmailLogin = async () => {
-    if (!email || !password) {
-      Alert.alert("Error", "Please enter email and password");
-      return;
-    }
-
-    setLoading(true);
-    try {
-      const result = await loginEmail.mutateAsync({ email, password });
-
-      if (result.success && result.sessionToken) {
-        await Auth.setSessionToken(result.sessionToken);
-        if (result.user) {
-          await Auth.setUserInfo({
-            id: result.user.id,
-            openId: result.user.openId,
-            name: result.user.name,
-            email: result.user.email,
-            loginMethod: result.user.loginMethod || "email",
-            lastSignedIn: new Date(result.user.lastSignedIn || Date.now()),
-          });
-        }
-        router.replace("/(tabs)");
-      }
-    } catch (error: any) {
-      Alert.alert("Error", error.message || "Login failed");
-    } finally {
-      setLoading(false);
-    }
+  const handleRequestOTP = () => {
+    if (phone.replace(/\D/g, "").length < 8) return setError("Enter your phone number.");
+    return run(async () => {
+      const result = await requestOTP.mutateAsync({ phone, countryCode });
+      setOtp("");
+      setOtpSent(true);
+      setNotice(result.demoOTP ? `Development code: ${result.demoOTP}` : `We sent a code to ${countryCode} ${phone}.`);
+    });
   };
 
-  const handleRegister = async () => {
-    if (!name || !email || !password) {
-      Alert.alert("Error", "Please fill in all fields");
-      return;
-    }
+  const handleVerifyOTP = () => {
+    if (!/^\d{6}$/.test(otp)) return setError("Enter the 6-digit code.");
+    return run(async () => finish(await verifyOTP.mutateAsync({ phone, countryCode, otp, name: name || undefined })));
+  };
 
-    if (password.length < 6) {
-      Alert.alert("Error", "Password must be at least 6 characters");
-      return;
-    }
+  const handleEmailLogin = () => {
+    if (!email || !password) return setError("Enter your email and password.");
+    return run(async () => finish(await loginEmail.mutateAsync({ email, password })));
+  };
 
-    setLoading(true);
-    try {
-      const result = await registerEmail.mutateAsync({
-        name,
-        email,
-        password,
-        phone: phone ? `${countryCode}${phone.replace(/\s/g, "")}` : undefined,
-      });
+  const handleRegister = () => {
+    if (name.trim().length < 2) return setError("Enter your full name.");
+    if (!/^\S+@\S+\.\S+$/.test(email.trim())) return setError("Enter a valid email address.");
+    if (password.length < 8) return setError("Use a password of at least 8 characters.");
+    return run(async () => finish(await registerEmail.mutateAsync({ name, email, password })));
+  };
 
-      if (result.success && result.sessionToken) {
-        await Auth.setSessionToken(result.sessionToken);
-        if (result.user) {
-          await Auth.setUserInfo({
-            id: result.user.id,
-            openId: result.user.openId,
-            name: result.user.name,
-            email: result.user.email,
-            loginMethod: result.user.loginMethod || "email",
-            lastSignedIn: new Date(result.user.lastSignedIn || Date.now()),
-          });
-        }
-        router.replace("/(tabs)");
-      }
-    } catch (error: any) {
-      Alert.alert("Error", error.message || "Registration failed");
-    } finally {
-      setLoading(false);
-    }
+  const changeMode = (next: AuthMode) => {
+    setMode(next);
+    setOtpSent(false);
+    setError("");
+    setNotice("");
   };
 
   return (
     <ScreenContainer edges={["top", "bottom", "left", "right"]}>
-      <KeyboardAvoidingView
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
-        className="flex-1"
-      >
-        <ScrollView
-          contentContainerStyle={{ flexGrow: 1 }}
-          keyboardShouldPersistTaps="handled"
-        >
+      <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} className="flex-1">
+        <ScrollView contentContainerStyle={{ flexGrow: 1 }} keyboardShouldPersistTaps="handled">
           <View className="flex-1 p-6">
-            {/* Header */}
             <View className="items-center mt-8 mb-8">
               <View className="w-20 h-20 rounded-full bg-primary items-center justify-center mb-4">
                 <IconSymbol name="heart.fill" size={40} color="#fff" />
               </View>
               <Text className="text-3xl font-bold text-foreground">HealthPlus</Text>
-              <Text className="text-muted mt-2">Your health, simplified</Text>
+              <Text className="text-muted mt-2">
+                {back ? "Sign in to finish your booking" : "Your health, simplified"}
+              </Text>
             </View>
 
-            {/* Mode Tabs */}
             <View className="flex-row bg-surface rounded-xl p-1 mb-6">
-              <TouchableOpacity
-                className={`flex-1 py-3 rounded-lg ${mode === "phone" ? "bg-primary" : ""}`}
-                onPress={() => { setMode("phone"); setOtpSent(false); }}
-              >
-                <Text className={`text-center font-medium ${mode === "phone" ? "text-white" : "text-muted"}`}>
-                  Phone
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                className={`flex-1 py-3 rounded-lg ${mode === "email" ? "bg-primary" : ""}`}
-                onPress={() => setMode("email")}
-              >
-                <Text className={`text-center font-medium ${mode === "email" ? "text-white" : "text-muted"}`}>
-                  Email
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                className={`flex-1 py-3 rounded-lg ${mode === "register" ? "bg-primary" : ""}`}
-                onPress={() => setMode("register")}
-              >
-                <Text className={`text-center font-medium ${mode === "register" ? "text-white" : "text-muted"}`}>
-                  Register
-                </Text>
-              </TouchableOpacity>
+              {modes.map(({ id, title }) => (
+                <TouchableOpacity
+                  key={id}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: mode === id }}
+                  className={`flex-1 py-3 rounded-lg ${mode === id ? "bg-primaryDark" : ""}`}
+                  onPress={() => changeMode(id)}
+                >
+                  <Text className={`text-center font-medium ${mode === id ? "text-white" : "text-muted"}`}>{title}</Text>
+                </TouchableOpacity>
+              ))}
             </View>
 
-            {/* Phone Login */}
-            {mode === "phone" && (
+            {error ? (
+              <View accessibilityRole="alert" className="border border-error rounded-xl px-4 py-3 mb-4">
+                <Text className="text-foreground">{error}</Text>
+              </View>
+            ) : null}
+            {notice ? <Text className="text-foreground text-center mb-4">{notice}</Text> : null}
+
+            {mode === "phone" && !otpSent && (
               <View className="gap-4">
-                {!otpSent ? (
-                  <>
-                    <View>
-                      <Text className="text-foreground font-medium mb-2">Phone Number</Text>
-                      <View className="flex-row gap-2">
-                        <View className="bg-surface border border-border rounded-xl px-4 py-3 w-20">
-                          <Text className="text-foreground text-center">{countryCode}</Text>
-                        </View>
-                        <TextInput
-                          className="flex-1 bg-surface border border-border rounded-xl px-4 py-3 text-foreground"
-                          placeholder="5555 5555"
-                          placeholderTextColor={colors.muted}
-                          value={phone}
-                          onChangeText={setPhone}
-                          keyboardType="phone-pad"
-                          returnKeyType="done"
-                        />
-                      </View>
-                    </View>
-
+                <View className="flex-row gap-2">
+                  {COUNTRY_CODES.map(({ code, country }) => (
                     <TouchableOpacity
-                      className="bg-primary py-4 rounded-xl items-center"
-                      onPress={handleRequestOTP}
-                      disabled={loading}
+                      key={code}
+                      accessibilityRole="radio"
+                      accessibilityState={{ selected: countryCode === code }}
+                      className={`flex-1 border rounded-xl px-4 py-3 ${countryCode === code ? "border-primary" : "border-border"}`}
+                      onPress={() => setCountryCode(code)}
                     >
-                      {loading ? (
-                        <ActivityIndicator color="#fff" />
-                      ) : (
-                        <Text className="text-white font-semibold text-lg">Send OTP</Text>
-                      )}
-                    </TouchableOpacity>
-                  </>
-                ) : (
-                  <>
-                    <View>
-                      <Text className="text-foreground font-medium mb-2">Enter OTP</Text>
-                      <TextInput
-                        className="bg-surface border border-border rounded-xl px-4 py-3 text-foreground text-center text-2xl tracking-widest"
-                        placeholder="000000"
-                        placeholderTextColor={colors.muted}
-                        value={otp}
-                        onChangeText={setOtp}
-                        keyboardType="number-pad"
-                        maxLength={6}
-                        returnKeyType="done"
-                      />
-                      <Text className="text-muted text-sm mt-2 text-center">
-                        OTP sent to {countryCode} {phone}
+                      <Text className={`text-center text-foreground ${countryCode === code ? "font-semibold" : ""}`}>
+                        {country} {code}
                       </Text>
-                    </View>
-
-                    <View>
-                      <Text className="text-foreground font-medium mb-2">Your Name (optional)</Text>
-                      <TextInput
-                        className="bg-surface border border-border rounded-xl px-4 py-3 text-foreground"
-                        placeholder="Enter your name"
-                        placeholderTextColor={colors.muted}
-                        value={name}
-                        onChangeText={setName}
-                        returnKeyType="done"
-                      />
-                    </View>
-
-                    <TouchableOpacity
-                      className="bg-primary py-4 rounded-xl items-center"
-                      onPress={handleVerifyOTP}
-                      disabled={loading}
-                    >
-                      {loading ? (
-                        <ActivityIndicator color="#fff" />
-                      ) : (
-                        <Text className="text-white font-semibold text-lg">Verify & Login</Text>
-                      )}
                     </TouchableOpacity>
-
-                    <TouchableOpacity onPress={() => setOtpSent(false)}>
-                      <Text className="text-primary text-center">Change phone number</Text>
-                    </TouchableOpacity>
-                  </>
-                )}
+                  ))}
+                </View>
+                <Field label="Phone number" value={phone} onChangeText={setPhone} keyboardType="phone-pad" autoComplete="tel" returnKeyType="done" />
+                <SubmitButton title="Send code" loading={loading} onPress={handleRequestOTP} />
               </View>
             )}
 
-            {/* Email Login */}
+            {mode === "phone" && otpSent && (
+              <View className="gap-4">
+                <Field
+                  label="6-digit code"
+                  value={otp}
+                  onChangeText={setOtp}
+                  keyboardType="number-pad"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  returnKeyType="done"
+                />
+                <Field label="Your name (optional)" value={name} onChangeText={setName} autoComplete="name" returnKeyType="done" />
+                <SubmitButton title="Sign in" loading={loading} onPress={handleVerifyOTP} />
+                <TouchableOpacity className="py-3" onPress={() => changeMode("phone")}>
+                  <Text className="text-foreground underline text-center">Change number or send a new code</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+
             {mode === "email" && (
               <View className="gap-4">
-                <View>
-                  <Text className="text-foreground font-medium mb-2">Email</Text>
-                  <TextInput
-                    className="bg-surface border border-border rounded-xl px-4 py-3 text-foreground"
-                    placeholder="your@email.com"
-                    placeholderTextColor={colors.muted}
-                    value={email}
-                    onChangeText={setEmail}
-                    keyboardType="email-address"
-                    autoCapitalize="none"
-                    returnKeyType="next"
-                  />
-                </View>
-
-                <View>
-                  <Text className="text-foreground font-medium mb-2">Password</Text>
-                  <TextInput
-                    className="bg-surface border border-border rounded-xl px-4 py-3 text-foreground"
-                    placeholder="••••••••"
-                    placeholderTextColor={colors.muted}
-                    value={password}
-                    onChangeText={setPassword}
-                    secureTextEntry
-                    returnKeyType="done"
-                  />
-                </View>
-
-                <TouchableOpacity
-                  className="bg-primary py-4 rounded-xl items-center"
-                  onPress={handleEmailLogin}
-                  disabled={loading}
-                >
-                  {loading ? (
-                    <ActivityIndicator color="#fff" />
-                  ) : (
-                    <Text className="text-white font-semibold text-lg">Login</Text>
-                  )}
-                </TouchableOpacity>
+                <Field label="Email" value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" autoComplete="email" returnKeyType="next" />
+                <Field label="Password" value={password} onChangeText={setPassword} secureTextEntry autoComplete="current-password" returnKeyType="done" onSubmitEditing={handleEmailLogin} />
+                <SubmitButton title="Sign in" loading={loading} onPress={handleEmailLogin} />
               </View>
             )}
 
-            {/* Register */}
             {mode === "register" && (
               <View className="gap-4">
-                <View>
-                  <Text className="text-foreground font-medium mb-2">Full Name</Text>
-                  <TextInput
-                    className="bg-surface border border-border rounded-xl px-4 py-3 text-foreground"
-                    placeholder="John Doe"
-                    placeholderTextColor={colors.muted}
-                    value={name}
-                    onChangeText={setName}
-                    returnKeyType="next"
-                  />
-                </View>
-
-                <View>
-                  <Text className="text-foreground font-medium mb-2">Email</Text>
-                  <TextInput
-                    className="bg-surface border border-border rounded-xl px-4 py-3 text-foreground"
-                    placeholder="your@email.com"
-                    placeholderTextColor={colors.muted}
-                    value={email}
-                    onChangeText={setEmail}
-                    keyboardType="email-address"
-                    autoCapitalize="none"
-                    returnKeyType="next"
-                  />
-                </View>
-
-                <View>
-                  <Text className="text-foreground font-medium mb-2">Password</Text>
-                  <TextInput
-                    className="bg-surface border border-border rounded-xl px-4 py-3 text-foreground"
-                    placeholder="At least 6 characters"
-                    placeholderTextColor={colors.muted}
-                    value={password}
-                    onChangeText={setPassword}
-                    secureTextEntry
-                    returnKeyType="next"
-                  />
-                </View>
-
-                <View>
-                  <Text className="text-foreground font-medium mb-2">Phone (optional)</Text>
-                  <View className="flex-row gap-2">
-                    <View className="bg-surface border border-border rounded-xl px-4 py-3 w-20">
-                      <Text className="text-foreground text-center">{countryCode}</Text>
-                    </View>
-                    <TextInput
-                      className="flex-1 bg-surface border border-border rounded-xl px-4 py-3 text-foreground"
-                      placeholder="5555 5555"
-                      placeholderTextColor={colors.muted}
-                      value={phone}
-                      onChangeText={setPhone}
-                      keyboardType="phone-pad"
-                      returnKeyType="done"
-                    />
-                  </View>
-                </View>
-
-                <TouchableOpacity
-                  className="bg-primary py-4 rounded-xl items-center"
-                  onPress={handleRegister}
-                  disabled={loading}
-                >
-                  {loading ? (
-                    <ActivityIndicator color="#fff" />
-                  ) : (
-                    <Text className="text-white font-semibold text-lg">Create Account</Text>
-                  )}
-                </TouchableOpacity>
+                <Field label="Full name" value={name} onChangeText={setName} autoComplete="name" returnKeyType="next" />
+                <Field label="Email" value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" autoComplete="email" returnKeyType="next" />
+                <Field label="Password (at least 8 characters)" value={password} onChangeText={setPassword} secureTextEntry autoComplete="new-password" returnKeyType="done" onSubmitEditing={handleRegister} />
+                <SubmitButton title="Create account" loading={loading} onPress={handleRegister} />
               </View>
             )}
 
-            {/* Skip for now */}
-            <TouchableOpacity
-              className="mt-6"
-              onPress={() => router.replace("/(tabs)")}
-            >
-              <Text className="text-muted text-center">Skip for now</Text>
+            <TouchableOpacity className="mt-6 py-3" onPress={leave}>
+              <Text className="text-muted text-center">{back ? "Go back" : "Skip for now"}</Text>
             </TouchableOpacity>
 
-            {/* Terms */}
-            <Text className="text-muted text-xs text-center mt-8">
+            <Text className="text-muted text-sm text-center mt-6">
               By continuing, you agree to our Terms of Service and Privacy Policy
             </Text>
           </View>

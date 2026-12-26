@@ -65,7 +65,109 @@ const server = http.createServer((req, res) => {
   console.log(`  ${seen < 3 ? "FAIL" : "PASS"}  the Book button can be read${seen < 3 ? `  (contrast ${seen.toFixed(1)} to 1, needs at least 3)` : ""}`);
   await step("login", "/login", /phone/i);
   await step("profile", "/profile", null, /Ahmed Al-Mansouri/);
-  await step("referrals", "/referrals", null, /Dr\. Khalid Al-Naimi/);
+  await step("referrals", "/referrals", /Sign in to see/, /Dr\. Khalid Al-Naimi/);
+  await step("rewards", "/rewards", /Sign in to see your points/, /2,?750/);
+  await step("symptoms", "/symptoms", /symptom/i);
+
+  // A new patient, start to finish: pick a time, create an account, book, see the visit, cancel it, sign out.
+  errors.length = 0; badCalls.length = 0;
+  page.setDefaultTimeout(8000);
+  const show = (t) => page.getByText(t).filter({ visible: true }).first();
+  const tap = (name) => page.getByRole("button", { name }).filter({ visible: true }).first().click({ timeout: 8000 });
+  const shot = (n) => page.screenshot({ path: path.join(SHOTS, `${n}.png`) });
+  const flow = async (name, fn) => {
+    let why = "";
+    errors.length = 0; badCalls.length = 0;
+    try { await fn(); } catch (e) { why = e.message.split("\n").slice(0, 2).join(" ").slice(0, 200); }
+    await shot(name);
+    if (!why && errors.length) why = `script error: ${errors[0].slice(0, 90)}`;
+    if (!why && badCalls.length) why = `API call failed: ${badCalls[0]}`;
+    if (why) failed++;
+    console.log(`  ${why ? "FAIL" : "PASS"}  ${name}${why ? `  (${why})` : ""}`);
+  };
+  await flow("pick-a-time", async () => {
+    await page.goto(`http://127.0.0.1:${WEB_PORT}/doctor-search`, { waitUntil: "networkidle" });
+    await show("Book").click();
+    await show("Available Slots").waitFor({ timeout: 8000 });
+    // Today may be a day off or nearly over, so move along the week until there is a time.
+    const time = page.getByText(/^\d{1,2}:\d{2} [AP]M$/).filter({ visible: true });
+    for (const d of await page.getByText(/^(Sun|Mon|Tue|Wed|Thu|Fri|Sat)$/).filter({ visible: true }).all()) {
+      await d.click(); await page.waitForLoadState("networkidle");
+      if (await time.first().waitFor({ timeout: 1500 }).then(() => true, () => false)) break;
+    }
+    await time.last().click(); await shot("time-chosen");
+    await show("Book Appointment").click();
+    await show("Sign in to book").waitFor({ timeout: 8000 });
+  });
+  await flow("create-account", async () => {
+    await tap("Sign in to book");
+    await show("Register").click({ timeout: 8000 });
+    await page.getByLabel("Full name").filter({ visible: true }).fill("Verify Patient");
+    await page.getByLabel("Email").filter({ visible: true }).last().fill("screens@example.test");
+    await page.getByLabel(/^Password/).filter({ visible: true }).fill("correct-horse-9");
+    await shot("create-account-form");
+    await tap("Create account");
+    await show("Confirm booking").waitFor({ timeout: 8000 });
+  });
+  await flow("booked", async () => {
+    await tap("Confirm booking");
+    await show("Your visit is booked").waitFor({ timeout: 8000 });
+    await show(/Pay QAR \d+ at the clinic/).waitFor({ timeout: 2000 });
+  });
+  await flow("profile-signed-in", async () => {
+    await page.goto(`http://127.0.0.1:${WEB_PORT}/profile`, { waitUntil: "networkidle" });
+    await show("Verify Patient").waitFor({ timeout: 8000 });
+    await show("Cancel visit").waitFor({ timeout: 8000 });
+  });
+  await flow("visit-cancelled", async () => {
+    await tap("Cancel visit"); await tap("Yes, cancel it");
+    await show("You have no upcoming visits.").waitFor({ timeout: 8000 });
+  });
+  await flow("signed-out", async () => {
+    await tap("Sign out");
+    await show(/Sign in to see your details/).waitFor({ timeout: 8000 });
+    if (await page.getByText("Verify Patient").count()) throw new Error("the patient's name is still on the page");
+  });
+  await flow("chest-pain", async () => {
+    await page.goto(`http://127.0.0.1:${WEB_PORT}/symptom-results?symptoms=${encodeURIComponent(JSON.stringify(["chest_pain"]))}`, { waitUntil: "networkidle" });
+    await show(/999|998/).waitFor({ timeout: 8000 });
+  });
+  await flow("symptom-checker-down", async () => {
+    // No symptom service runs during these checks, so this is what a patient sees in an outage.
+    await page.goto(`http://127.0.0.1:${WEB_PORT}/symptom-analysis?symptoms=Cough&age=30&gender=female`, { waitUntil: "networkidle" });
+    await show(/999/).waitFor({ timeout: 8000 });
+    badCalls.splice(0, badCalls.length, ...badCalls.filter((c) => !c.startsWith("503")));
+    if (/cold|self.?care/i.test(await page.locator("body").innerText())) throw new Error("gives an answer although the service is down");
+  });
+  await flow("step-by-step", async () => {
+    await page.goto(`http://127.0.0.1:${WEB_PORT}/symptom-checker-chat`, { waitUntil: "networkidle" });
+    const field = page.locator("input").filter({ visible: true }).first();
+    await field.waitFor(); await field.fill("58"); await field.press("Enter");
+    await show(/^Male$/).click();
+    await show("Chest & Heart").click();
+    await show(/^Chest pain$/).dblclick(); // a double tap must not skip ahead
+    await show("Do you have any other symptoms?").waitFor();
+    await show(/can be an emergency/).waitFor();
+    await show("No, that's all").click();
+    await show("Get emergency care now").waitFor();
+  });
+  await flow("step-by-step-headache", async () => {
+    await page.goto(`http://127.0.0.1:${WEB_PORT}/symptom-checker-chat`, { waitUntil: "networkidle" });
+    const field = page.locator("input").filter({ visible: true }).first();
+    await field.waitFor(); await field.fill("30"); await field.press("Enter");
+    await show(/^Female$/).click(); await show("Head & Face").click(); await show(/^Headache$/).click();
+    await show("No, that's all").click();
+    await show("See a doctor").waitFor();
+  });
+  await flow("pick-a-symptom", async () => {
+    await page.goto(`http://127.0.0.1:${WEB_PORT}/symptoms`, { waitUntil: "networkidle" });
+    await show("Chest").click(); await show("Chest pain").click();
+    await show("See how soon to get care").waitFor({ timeout: 8000 });
+  });
+  await flow("dark", async () => {
+    await page.goto(`http://127.0.0.1:${WEB_PORT}/profile`, { waitUntil: "networkidle" });
+    await page.getByLabel("Dark mode").click(); await page.waitForTimeout(300);
+  });
   await browser.close(); server.close();
   console.log(`  Screenshots: ${SHOTS}`);
   process.exit(failed ? 1 : 0);

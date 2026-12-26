@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ScrollView, Text, View, TextInput, Pressable, FlatList, ActivityIndicator } from "react-native";
+import { ActivityIndicator, FlatList, ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter, useLocalSearchParams, Stack } from "expo-router";
 import { ScreenContainer } from "@/components/screen-container";
@@ -34,7 +34,7 @@ export default function DoctorSearchScreen() {
 
   return (
     <>
-      <Stack.Screen options={{ headerShown: true, title: "Find Doctors", headerTintColor: "#fff", headerStyle: { backgroundColor: colors.primary } }} />
+      <Stack.Screen options={{ headerShown: true, title: "Find Doctors", headerTintColor: "#fff", headerStyle: { backgroundColor: colors.primaryDark } }} />
       <ScreenContainer edges={["left", "right", "bottom"]}>
         {/* Search Bar */}
         <View className="px-4 py-3 bg-surface border-b border-border">
@@ -49,9 +49,9 @@ export default function DoctorSearchScreen() {
               returnKeyType="search"
             />
             {searchQuery.length > 0 && (
-              <Pressable onPress={() => setSearchQuery("")}>
+              <TouchableOpacity onPress={() => setSearchQuery("")}>
                 <Ionicons name="close-circle" size={20} color={colors.muted} />
-              </Pressable>
+              </TouchableOpacity>
             )}
           </View>
         </View>
@@ -60,37 +60,37 @@ export default function DoctorSearchScreen() {
         <View className="bg-surface border-b border-border">
           <ScrollView horizontal showsHorizontalScrollIndicator={false} className="px-4 py-3">
             {/* Video Consult Filter */}
-            <Pressable
-              className={`flex-row items-center px-4 py-2 rounded-full mr-2 ${videoOnly ? "bg-primary" : "bg-background"}`}
+            <TouchableOpacity
+              className={`flex-row items-center px-4 py-2 rounded-full mr-2 justify-center min-h-[44px] border ${videoOnly ? "bg-primaryDark border-primaryDark" : "bg-background border-border"}`}
               onPress={() => setVideoOnly(!videoOnly)}
             >
               <Ionicons name="videocam" size={14} color={videoOnly ? "#FFFFFF" : colors.muted} />
               <Text className={`ml-1 text-sm font-medium ${videoOnly ? "text-white" : "text-foreground"}`}>
                 Video
               </Text>
-            </Pressable>
+            </TouchableOpacity>
 
             {/* All Filter */}
-            <Pressable
-              className={`px-4 py-2 rounded-full mr-2 ${selectedSpecialtyId === null ? "bg-primary" : "bg-background"}`}
+            <TouchableOpacity
+              className={`px-4 py-2 rounded-full mr-2 justify-center min-h-[44px] border ${selectedSpecialtyId === null ? "bg-primaryDark border-primaryDark" : "bg-background border-border"}`}
               onPress={() => setSelectedSpecialtyId(null)}
             >
               <Text className={`text-sm font-medium ${selectedSpecialtyId === null ? "text-white" : "text-foreground"}`}>
                 All
               </Text>
-            </Pressable>
+            </TouchableOpacity>
 
             {/* Specialty Filters */}
             {specialties.slice(0, 10).map((specialty) => (
-              <Pressable
+              <TouchableOpacity
                 key={specialty.id}
-                className={`px-4 py-2 rounded-full mr-2 ${selectedSpecialtyId === specialty.id ? "bg-primary" : "bg-background"}`}
+                className={`px-4 py-2 rounded-full mr-2 justify-center min-h-[44px] border ${selectedSpecialtyId === specialty.id ? "bg-primaryDark border-primaryDark" : "bg-background border-border"}`}
                 onPress={() => setSelectedSpecialtyId(specialty.id === selectedSpecialtyId ? null : specialty.id)}
               >
                 <Text className={`text-sm font-medium ${selectedSpecialtyId === specialty.id ? "text-white" : "text-foreground"}`}>
                   {specialty.name.split(" ")[0]}
                 </Text>
-              </Pressable>
+              </TouchableOpacity>
             ))}
           </ScrollView>
         </View>
@@ -113,7 +113,7 @@ export default function DoctorSearchScreen() {
             keyExtractor={(item) => item.id.toString()}
             contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 100 }}
             renderItem={({ item: doctor }) => (
-              <Pressable 
+              <TouchableOpacity 
                 className="flex-row items-center bg-surface rounded-2xl p-4 mb-3 shadow-sm"
                 style={{ shadowColor: "#000", shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.1, shadowRadius: 4, elevation: 3 }}
                 onPress={() => router.push({ pathname: "/doctor-profile", params: { id: doctor.id.toString() } })}
@@ -128,40 +128,40 @@ export default function DoctorSearchScreen() {
                     <Text className="text-base font-semibold text-foreground" numberOfLines={1}>{doctor.name}</Text>
                     {doctor.videoConsultEnabled && (
                       <View className="bg-success/20 px-2 py-0.5 rounded">
-                        <Text className="text-xs text-success font-medium">Video</Text>
+                        <Text className="text-sm text-success font-medium">Video</Text>
                       </View>
                     )}
                   </View>
                   <Text className="text-sm text-primary">{doctor.specialtyName}</Text>
-                  <Text className="text-xs text-muted mt-0.5" numberOfLines={1}>{doctor.hospitalName}</Text>
+                  <Text className="text-sm text-muted mt-0.5" numberOfLines={1}>{doctor.hospitalName}</Text>
                   <View className="flex-row items-center mt-1 gap-1">
                     <Ionicons name="star" size={14} color={colors.warning} />
                     <Text className="text-sm font-semibold text-foreground">
                       {((doctor.rating || 0) / 10).toFixed(1)}
                     </Text>
-                    <Text className="text-xs text-muted">({doctor.totalReviews} reviews)</Text>
+                    <Text className="text-sm text-muted">({doctor.totalReviews} reviews)</Text>
                   </View>
                 </View>
                 <View className="items-end">
                   <Text className="text-lg font-bold text-primary">{doctor.consultationFee}</Text>
-                  <Text className="text-xs text-muted">QAR</Text>
-                  <Pressable 
-                    className="mt-2 bg-primary px-4 py-2 rounded-full"
-                    onPress={() => router.push({ pathname: "/book-appointment", params: { doctorId: doctor.id.toString() } })}
-                    style={({ pressed }) => [{ opacity: pressed ? 0.8 : 1 }]}
+                  <Text className="text-sm text-muted">QAR</Text>
+                  <TouchableOpacity 
+                    className="mt-2 bg-primaryDark px-5 min-h-[44px] justify-center rounded-full"
+                    onPress={() => router.push({ pathname: "/doctor-profile", params: { id: doctor.id.toString() } })}
+            activeOpacity={0.8}
                   >
                     <Text className="text-white text-sm font-semibold">Book</Text>
-                  </Pressable>
+                  </TouchableOpacity>
                 </View>
-              </Pressable>
+              </TouchableOpacity>
             )}
             ListEmptyComponent={
               <View className="items-center py-12">
                 <Ionicons name="search" size={48} color={colors.muted} />
                 <Text className="text-lg font-semibold text-foreground mt-4">No doctors found</Text>
                 <Text className="text-sm text-muted mt-1">Try adjusting your filters</Text>
-                <Pressable
-                  className="mt-4 bg-primary px-6 py-2 rounded-full"
+                <TouchableOpacity
+                  className="mt-4 bg-primaryDark px-6 py-2 rounded-full"
                   onPress={() => {
                     setSearchQuery("");
                     setSelectedSpecialtyId(null);
@@ -169,7 +169,7 @@ export default function DoctorSearchScreen() {
                   }}
                 >
                   <Text className="text-white font-medium">Clear Filters</Text>
-                </Pressable>
+                </TouchableOpacity>
               </View>
             }
           />

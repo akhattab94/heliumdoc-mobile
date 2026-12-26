@@ -20,7 +20,7 @@ fi
 
 TMP="$(mktemp -d)"; chmod 755 "$TMP"
 port() { node -e 'const s=require("net").createServer().listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})'; }
-DB_PORT="$(port)"; API_PORT="$(port)"; WEB_PORT="$(port)"
+DB_PORT="$(port)"; API_PORT="$(port)"; WEB_PORT="$(port)"; SMS_PORT="$(port)"; ML_PORT="$(port)"
 PIDS=()
 cleanup() {
   for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null || true; done
@@ -42,8 +42,11 @@ for _ in $(seq 100); do "$CLIENT" --no-defaults -uroot --socket="$TMP/s.sock" -e
 # Set every variable here so a developer's .env can never point these checks at a real service.
 export DATABASE_URL="mysql://v:v@127.0.0.1:$DB_PORT/verify"
 export JWT_SECRET="verify-only-secret-not-for-real-use" VITE_APP_ID="verify" OWNER_OPEN_ID="" OAUTH_SERVER_URL="http://127.0.0.1:9"
-export INFERMEDICA_APP_ID="" INFERMEDICA_APP_KEY="" ML_SERVICE_URL="http://127.0.0.1:9"
+export INFERMEDICA_APP_ID="" INFERMEDICA_APP_KEY="" ML_SERVICE_URL="http://127.0.0.1:$ML_PORT" VERIFY_ML_PORT="$ML_PORT"
 export BUILT_IN_FORGE_API_URL="" BUILT_IN_FORGE_API_KEY=""
+export INTERNAL_SERVICE_TOKEN="verify-only-service-token" ALLOWED_ORIGINS="http://127.0.0.1:$WEB_PORT" TRUST_PROXY_HOPS=1
+# Sign-in codes go to a stand-in SMS gateway: checks.mjs, or the small receiver below with --serve.
+export SMS_WEBHOOK_URL="http://127.0.0.1:$SMS_PORT/" SMS_WEBHOOK_TOKEN="verify-only-sms-token" VERIFY_SMS_PORT="$SMS_PORT"
 export NODE_ENV=production PORT="$API_PORT" CI=1
 
 # The web build takes most of the time and needs nothing from the API, so it runs alongside the API checks.
@@ -66,7 +69,11 @@ PIDS+=($!)
 for _ in $(seq 100); do curl -fsS --noproxy '*' "http://127.0.0.1:$API_PORT/api/health" >/dev/null 2>&1 && break; sleep .2; done
 
 export VERIFY_API="http://127.0.0.1:$API_PORT" VERIFY_API_LOG="$TMP/api.log"
-if [ "$SERVE" = 1 ]; then echo "API: $VERIFY_API  Database: $DATABASE_URL  Log: $VERIFY_API_LOG"; wait; exit 0; fi
+if [ "$SERVE" = 1 ]; then
+  node -e 'require("http").createServer((q,r)=>{let b="";q.on("data",(d)=>b+=d).on("end",()=>{console.log("SMS",b);r.end()})}).listen(+process.env.VERIFY_SMS_PORT,"127.0.0.1")' &
+  PIDS+=($!)
+  echo "API: $VERIFY_API  Database: $DATABASE_URL  Log: $VERIFY_API_LOG"; wait; exit 0
+fi
 STATUS=0
 cp "$HERE/checks.mjs" "$ROOT/.verify-checks.mjs"   # run from the repo root so imports resolve
 node "$ROOT/.verify-checks.mjs" || STATUS=1

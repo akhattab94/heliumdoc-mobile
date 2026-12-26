@@ -29,7 +29,9 @@ If anything in `app/`, `components/`, `lib/` or the theme changed, use this in p
 
 It takes about 10 seconds without `--ui` and about 80 with it. Give it a 3 minute limit.
 
-Then **open the screenshots** in `.verify-shots/`. The script catches missing data, script errors and an unreadable Book button, not a layout that looks wrong.
+Then **open the screenshots** in `.verify-shots/`. The script walks a new patient from choosing a time to signing up, booking, cancelling and signing out. It catches missing data, script errors and an unreadable Book button, not a layout that looks wrong.
+
+While working on the checks themselves, set `VERIFY_WEB_DIR` to a finished web export to skip the build.
 
 To try something by hand, `verify.sh --serve` keeps the seeded API running and prints its address.
 
@@ -39,7 +41,7 @@ To try something by hand, `verify.sh --serve` keeps the seeded API running and p
 - MariaDB: `apt-get install -y mariadb-server` or `brew install mariadb`. No running service is needed.
 - Playwright with Chromium, for `--ui` only.
 
-It uses its own database and invented patients, and it overrides every service address, so it cannot reach real data. It removes everything when it ends. Set `VERIFY_KEEP=1` to keep the logs.
+It uses its own database and invented patients, and it overrides every service address, so it cannot reach real data. Small stand-ins inside `checks.mjs` receive sign-in codes and play the ML service. It removes everything when it ends. Set `VERIFY_KEEP=1` to keep the logs.
 
 ## Read the result
 

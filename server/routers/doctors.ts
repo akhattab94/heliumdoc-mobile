@@ -2,6 +2,7 @@ import { z } from "zod";
 import { eq, like, and, or, desc, asc, sql } from "drizzle-orm";
 import { publicProcedure, router } from "../_core/trpc";
 import { getDb } from "../db";
+import { getOpenSlots } from "../lib/slots";
 import { doctors, hospitals, specialties, doctorSchedules, reviews } from "../../drizzle/schema";
 
 export const doctorsRouter = router({
@@ -9,7 +10,7 @@ export const doctorsRouter = router({
   list: publicProcedure
     .input(
       z.object({
-        search: z.string().optional(),
+        search: z.string().max(100).optional(),
         specialtyId: z.number().optional(),
         hospitalId: z.number().optional(),
         videoConsultOnly: z.boolean().optional(),
@@ -159,7 +160,7 @@ export const doctorsRouter = router({
         .from(doctors)
         .leftJoin(hospitals, eq(doctors.hospitalId, hospitals.id))
         .leftJoin(specialties, eq(doctors.specialtyId, specialties.id))
-        .where(eq(doctors.id, input.id))
+        .where(and(eq(doctors.id, input.id), eq(doctors.isActive, true)))
         .limit(1);
 
       if (result.length === 0) return null;
@@ -193,53 +194,19 @@ export const doctorsRouter = router({
       return schedule;
     }),
 
-  // Get available time slots for a specific date
+  // Times a patient can still book on a specific date
   getAvailableSlots: publicProcedure
     .input(
       z.object({
         doctorId: z.number(),
-        date: z.string(), // YYYY-MM-DD format
+        date: z.string().max(10), // YYYY-MM-DD format
       })
     )
     .query(async ({ input }) => {
       const db = await getDb();
       if (!db) return [];
 
-      const date = new Date(input.date);
-      const dayOfWeek = date.getDay(); // 0 = Sunday, 1 = Monday, etc.
-
-      // Get schedule for this day
-      const schedules = await db
-        .select()
-        .from(doctorSchedules)
-        .where(
-          and(
-            eq(doctorSchedules.doctorId, input.doctorId),
-            eq(doctorSchedules.dayOfWeek, dayOfWeek),
-            eq(doctorSchedules.isActive, true)
-          )
-        );
-
-      if (schedules.length === 0) return [];
-
-      const schedule = schedules[0];
-      const slots: string[] = [];
-
-      // Generate time slots
-      const startParts = schedule.startTime.split(":").map(Number);
-      const endParts = schedule.endTime.split(":").map(Number);
-      const startMinutes = startParts[0] * 60 + startParts[1];
-      const endMinutes = endParts[0] * 60 + endParts[1];
-      const slotDuration = schedule.slotDuration;
-
-      for (let time = startMinutes; time < endMinutes; time += slotDuration) {
-        const hours = Math.floor(time / 60);
-        const mins = time % 60;
-        slots.push(`${hours.toString().padStart(2, "0")}:${mins.toString().padStart(2, "0")}`);
-      }
-
-      // TODO: Filter out already booked slots from appointments table
-      return slots;
+      return (await getOpenSlots(db, input.doctorId, input.date)).map((slot) => slot.startTime);
     }),
 
   // Get doctor reviews

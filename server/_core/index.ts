@@ -4,8 +4,12 @@ import { createServer } from "http";
 import net from "net";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { registerOAuthRoutes } from "./oauth";
+import { smsConfigured } from "./sms";
 import { appRouter } from "../routers";
 import { createContext } from "./context";
+import { ENV } from "./env";
+import { isAllowedOrigin } from "./origins";
+import { safeError } from "../lib/errors";
 
 function isPortAvailable(port: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -27,12 +31,25 @@ async function findAvailablePort(startPort: number = 3000): Promise<number> {
 }
 
 async function startServer() {
+  if (ENV.isProduction && !ENV.cookieSecret) {
+    throw new Error("JWT_SECRET is not set. Without it anyone could sign in as any patient.");
+  }
+  if (ENV.isProduction && !smsConfigured()) console.warn("[api] SMS_WEBHOOK_URL is not set: phone sign-in is off");
   const app = express();
   const server = createServer(app);
 
-  // Enable CORS for all routes - reflect the request origin to support credentials
+  app.set("trust proxy", ENV.trustProxyHops);
+
+  // Only our own websites may use a patient's session. See origins.ts.
   app.use((req, res, next) => {
     const origin = req.headers.origin;
+    res.header("Vary", "Origin");
+    if (origin && !isAllowedOrigin(origin, req)) {
+      // Reading is harmless without the headers below, because the browser hides the answer. Changes are refused.
+      if (req.method === "GET" || req.method === "HEAD") return next();
+      res.status(403).json({ error: "This website may not call the API" });
+      return;
+    }
     if (origin) {
       res.header("Access-Control-Allow-Origin", origin);
     }
@@ -51,8 +68,8 @@ async function startServer() {
     next();
   });
 
-  app.use(express.json({ limit: "50mb" }));
-  app.use(express.urlencoded({ limit: "50mb", extended: true }));
+  app.use(express.json({ limit: "1mb" }));
+  app.use(express.urlencoded({ limit: "1mb", extended: true }));
 
   registerOAuthRoutes(app);
 
@@ -65,6 +82,9 @@ async function startServer() {
     createExpressMiddleware({
       router: appRouter,
       createContext,
+      onError({ path, error }) {
+        if (error.code === "INTERNAL_SERVER_ERROR") console.error(`[api] ${path} failed: ${safeError(error.cause ?? error)}`);
+      },
     }),
   );
 
@@ -80,4 +100,7 @@ async function startServer() {
   });
 }
 
-startServer().catch(console.error);
+startServer().catch((error) => {
+  console.error(`[api] could not start: ${error.message}`);
+  process.exit(1);
+});
