@@ -34,25 +34,23 @@ describe("allowed origins", () => {
   it("does not trust x-forwarded-host", () => {
     process.env.NODE_ENV = "production";
     process.env.ALLOWED_ORIGINS = "https://app.example.com";
-    const allowed = isAllowedOrigin(
-      "https://evil.example",
-      req({ host: "api.heliumdoc.test", "x-forwarded-host": "evil.example" }),
-    );
-    expect(allowed).toBe(false);
-  });
-
-  it("drops the 8081-to-3000 rewrite in production", () => {
-    process.env.NODE_ENV = "production";
-    delete process.env.ALLOWED_ORIGINS;
-    delete process.env.EXPO_WEB_PREVIEW_URL;
     expect(
-      isAllowedOrigin("https://8081-sandbox.example.com", req({ host: "3000-sandbox.example.com" })),
+      isAllowedOrigin("https://evil.example", req({ host: "api.heliumdoc.test", "x-forwarded-host": "evil.example" })),
     ).toBe(false);
   });
 
-  it("rejects an unknown website", () => {
-    process.env.NODE_ENV = "production";
-    expect(isAllowedOrigin("https://evil.example", req({ host: "localhost:3000" }))).toBe(false);
+  it("drops the localhost and 8081 rewrite fallbacks outside development", () => {
+    process.env.NODE_ENV = "test";
+    delete process.env.ALLOWED_ORIGINS;
+    delete process.env.EXPO_WEB_PREVIEW_URL;
+    expect(isAllowedOrigin("http://localhost:8081", req({ host: "localhost:3000" }))).toBe(false);
+    expect(isAllowedOrigin("https://8081-sandbox.example.com", req({ host: "3000-sandbox.example.com" }))).toBe(false);
+  });
+
+  it("allows localhost only in development", () => {
+    process.env.NODE_ENV = "development";
+    delete process.env.ALLOWED_ORIGINS;
+    expect(isAllowedOrigin("http://localhost:8081", req({ host: "localhost:3000" }))).toBe(true);
   });
 
   it("rejects the opaque origin", () => {

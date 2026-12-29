@@ -10,6 +10,21 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    services:
+      mariadb:
+        image: mariadb:10.11
+        env:
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: testdb
+          MARIADB_USER: test
+          MARIADB_PASSWORD: test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
@@ -31,11 +46,22 @@ jobs:
       - name: Typecheck
         run: pnpm check
 
+      - name: Apply migrations to the throwaway database
+        run: npx drizzle-kit migrate
+        env:
+          DATABASE_URL: mysql://test:test@127.0.0.1:3306/testdb
+
+      - name: Seed doctors for booking tests
+        run: npx tsx scripts/seed-database.ts
+        env:
+          DATABASE_URL: mysql://test:test@127.0.0.1:3306/testdb
+
       - name: Test
         run: pnpm test
         env:
           JWT_SECRET: ci-test-only-jwt-secret-not-for-production
           NODE_ENV: test
+          DATABASE_URL: mysql://test:test@127.0.0.1:3306/testdb
 
       - name: Build
         run: pnpm build
