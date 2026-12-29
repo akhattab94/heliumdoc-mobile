@@ -217,6 +217,21 @@ await check("Sign-in", "registering a used email is refused", async () => {
   const other = await call("auth.registerWithEmail", { ...newcomer, email: alice.email });
   return { pass: again.status === 409 && other.status === 409, note: `${again.status} and ${other.status}` };
 });
+await check("Sign-in", "a legacy email account keeps its userId and cannot be registered again", async () => {
+  await db.execute("insert into users (openId,name,email,loginMethod) values ('verify_legacy','Legacy','Legacy@Example.test','email')");
+  const [[before]] = await db.execute("select id from users where openId='verify_legacy'");
+  const registered = await call("auth.registerWithEmail", { email: "legacy@example.test", password: "correct-horse", name: "Legacy Patient" });
+  const [rows] = await db.execute("select id from users where lower(trim(email))='legacy@example.test'");
+  const login = await call("auth.loginWithEmail", { email: "legacy@example.test", password: "correct-horse" });
+  return {
+    pass: registered.status === 409 && rows.length === 1 && rows[0].id === before.id && login.status === 401,
+    note: `register ${registered.status}, rows ${rows.length}, login ${login.status}`,
+  };
+});
+await check("Sign-in", "the phone code response never includes the code", async () => {
+  const r = await call("auth.requestPhoneOTP", phone("55550707"));
+  return { pass: r.ok && r.data?.demoOTP == null && r.data?.success === true, note: r.error ?? JSON.stringify(r.data) };
+});
 await check("Sign-in", "password guessing is slowed down", async () => {
   let last;
   for (let i = 0; i < 12; i++) last = await call("auth.loginWithEmail", { email: "target@example.test", password: `guess-${i}` }, from("203.0.113.9"));
