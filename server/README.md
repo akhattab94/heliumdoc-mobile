@@ -635,6 +635,8 @@ ALTER TABLE `appointments` DROP INDEX `appointments_one_per_slot`;
 ALTER TABLE `appointments` DROP COLUMN `holdsSlot`;
 DROP INDEX `users_emailKey_idx` ON `users`;
 ALTER TABLE `users` DROP COLUMN `emailKey`;
+ALTER TABLE `users` DROP COLUMN `sessionVersion`;
+DROP TABLE IF EXISTS `passwordResetAudits`;
 DROP TABLE IF EXISTS `phoneSignInLocks`;
 DROP TABLE IF EXISTS `phoneCodes`;
 DROP TABLE IF EXISTS `rateEvents`;
@@ -645,7 +647,7 @@ DROP TABLE IF EXISTS `rateEvents`;
 
 If you roll the **app** back to a version that does not know about the unique slot index, and the index is still in the database, a second booking of the same slot is refused by MySQL and the old app returns **500**. Keep the new app, or drop the index as part of a planned rollback.
 
-Existing `loginMethod='email'` users keep their `userId`. They cannot register again with the same email. After you have verified who owns the account, set a password with `scripts/admin-reset-email-password.ts` (password on stdin) or `auth.adminSetEmailPassword`. Recovery is limited to email-login accounts.
+Existing `loginMethod='email'` users keep their `userId`. They cannot register again with the same email. After you have verified who owns the account, set a password with `scripts/admin-reset-email-password.ts` (password on stdin) or `auth.adminSetEmailPassword`. Recovery is limited to email-login accounts. A reset ends that patient's existing sessions and writes an audit row with the actor, the target user id and the time. The password and its hash are not written to the audit row or the log.
 
 ---
 

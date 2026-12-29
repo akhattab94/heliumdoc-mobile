@@ -1767,9 +1767,17 @@
           "notNull": false,
           "autoincrement": false,
           "generated": {
-            "as": "nullif(lower(trim(`email`)), '')",
+            "as": "case when trim(`email`) = '' then null else lower(trim(`email`)) end",
             "type": "virtual"
           }
+        },
+        "sessionVersion": {
+          "name": "sessionVersion",
+          "type": "int",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
         }
       },
       "indexes": {
@@ -1818,6 +1826,59 @@
           "name": "phoneSignInLocks_phoneHash",
           "columns": [
             "phoneHash"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraint": {}
+    },
+    "passwordResetAudits": {
+      "name": "passwordResetAudits",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "int",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": true
+        },
+        "actorUserId": {
+          "name": "actorUserId",
+          "type": "int",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "actorKind": {
+          "name": "actorKind",
+          "type": "varchar(32)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "targetUserId": {
+          "name": "targetUserId",
+          "type": "int",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "createdAt": {
+          "name": "createdAt",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(now())"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "passwordResetAudits_id": {
+          "name": "passwordResetAudits_id",
+          "columns": [
+            "id"
           ]
         }
       },

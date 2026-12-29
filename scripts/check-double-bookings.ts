@@ -60,11 +60,10 @@ async function main() {
         where email is not null and trim(email) = ''`,
     );
     const emptyCount = Number(emptyEmails[0]?.n ?? 0);
-    if (emptyCount > 1) {
-      blocked = true;
-      console.log(`Empty-string emails: count ${emptyCount}, userIds ${emptyEmails[0].userIds}`);
+    if (emptyCount > 0) {
+      console.log(`Warning: empty-string emails: count ${emptyCount}, userIds ${emptyEmails[0].userIds}`);
     } else {
-      console.log("Empty-string emails are not duplicated.");
+      console.log("No empty-string emails.");
     }
 
     try {

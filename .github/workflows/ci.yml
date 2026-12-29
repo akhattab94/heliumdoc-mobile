@@ -67,3 +67,71 @@ jobs:
 
       - name: Build
         run: pnpm build
+
+  tidb:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9.12.0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Start a throwaway TiDB
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq mysql-client
+          curl -fsSL -o /tmp/tidb.tgz https://tiup-mirrors.pingcap.com/tidb-v8.5.8-linux-amd64.tar.gz
+          tar -xzf /tmp/tidb.tgz -C /tmp
+          /tmp/tidb-server --store=unistore --path=/tmp/tidb-data --host=127.0.0.1 -P 4000 --status=10080 >/tmp/tidb.log 2>&1 &
+          for i in $(seq 60); do
+            mysql --protocol=tcp -h 127.0.0.1 -P 4000 -uroot -e "select 1" && break
+            sleep 1
+          done
+          mysql --protocol=tcp -h 127.0.0.1 -P 4000 -uroot -e "create database testdb; create database tidb_rows; create database tidb_partial;"
+
+      - name: Apply migrations on empty TiDB
+        run: npx drizzle-kit migrate
+        env:
+          DATABASE_URL: mysql://root@127.0.0.1:4000/testdb
+
+      - name: Apply 0002 to a TiDB database that already has rows
+        run: |
+          python3 - <<'PY'
+          import pathlib, subprocess, os
+          url_base = ["mysql", "--protocol=tcp", "-h", "127.0.0.1", "-P", "4000", "-uroot", "tidb_rows"]
+          for name in ["drizzle/0000_fat_joystick.sql", "drizzle/0001_curved_tinkerer.sql"]:
+              sql = pathlib.Path(name).read_text()
+              for part in [p.strip() for p in sql.split("--> statement-breakpoint") if p.strip()]:
+                  subprocess.check_call(url_base + ["-e", part])
+          subprocess.check_call(url_base + ["-e", "insert into users (openId,name,email,loginMethod) values ('tidb_row','Row','Row@Example.test','email')"])
+          subprocess.check_call(url_base + ["-e", "create table __drizzle_migrations (id serial primary key, hash text not null, created_at bigint); insert into __drizzle_migrations (hash, created_at) values ('a', 1768930372620), ('b', 1768932350569)"])
+          PY
+          DATABASE_URL=mysql://root@127.0.0.1:4000/tidb_rows npx drizzle-kit migrate
+          mysql --protocol=tcp -h 127.0.0.1 -P 4000 -uroot tidb_rows -e "select emailKey from users where openId='tidb_row'"
+
+      - name: Recover 0002 on TiDB after a partial failure
+        run: |
+          python3 - <<'PY'
+          import pathlib, subprocess
+          url_base = ["mysql", "--protocol=tcp", "-h", "127.0.0.1", "-P", "4000", "-uroot", "tidb_partial"]
+          for name in ["drizzle/0000_fat_joystick.sql", "drizzle/0001_curved_tinkerer.sql"]:
+              sql = pathlib.Path(name).read_text()
+              for part in [p.strip() for p in sql.split("--> statement-breakpoint") if p.strip()]:
+                  subprocess.check_call(url_base + ["-e", part])
+          subprocess.check_call(url_base + ["-e", "create table __drizzle_migrations (id serial primary key, hash text not null, created_at bigint); insert into __drizzle_migrations (hash, created_at) values ('a', 1768930372620), ('b', 1768932350569); create table phoneCodes (id int auto_increment primary key, phoneHash varchar(64) not null, codeHash varchar(64) not null, attempts int not null default 0, expiresAt timestamp not null, usedAt timestamp)"])
+          PY
+          DATABASE_URL=mysql://root@127.0.0.1:4000/tidb_partial npx tsx scripts/recover-migration-0002.ts
+          mysql --protocol=tcp -h 127.0.0.1 -P 4000 -uroot tidb_partial -e "select created_at from __drizzle_migrations; show columns from users like 'emailKey'"
+

@@ -5,7 +5,8 @@
  *   RESET_EMAIL=patient@example.com npx tsx scripts/admin-reset-email-password.ts
  *
  * The password is read from stdin so it does not need to go on the command line.
- * Does not create a new users row. Does not print the password.
+ * Does not create a new users row. Does not print the password or its hash.
+ * Ends the patient's existing sessions and writes an audit row.
  */
 import "dotenv/config";
 import { stdin, stdout } from "node:process";
@@ -49,7 +50,11 @@ async function main() {
     } else {
       await db.query("insert into userCredentials (userId, email, passwordHash) values (?, ?, ?)", [userId, email, passwordHash]);
     }
-    await db.query("update users set email = ? where id = ?", [email, userId]);
+    await db.query("update users set email = ?, sessionVersion = sessionVersion + 1 where id = ?", [email, userId]);
+    await db.query(
+      "insert into passwordResetAudits (actorUserId, actorKind, targetUserId) values (null, 'operator', ?)",
+      [userId],
+    );
     await db.commit();
     console.log(`Password set for userId ${userId}.`);
   } catch (error) {

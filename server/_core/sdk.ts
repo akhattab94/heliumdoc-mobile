@@ -24,6 +24,7 @@ export type SessionPayload = {
   openId: string;
   appId: string;
   name: string;
+  sessionVersion: number;
 };
 
 const EXCHANGE_TOKEN_PATH = `/webdev.v1.WebDevAuthPublicService/ExchangeToken`;
@@ -149,13 +150,19 @@ class SDKServer {
    */
   async createSessionToken(
     openId: string,
-    options: { expiresInMs?: number; name?: string } = {},
+    options: { expiresInMs?: number; name?: string; sessionVersion?: number } = {},
   ): Promise<string> {
+    let sessionVersion = options.sessionVersion;
+    if (sessionVersion === undefined) {
+      const user = await db.getUserByOpenId(openId);
+      sessionVersion = user?.sessionVersion ?? 0;
+    }
     return this.signSession(
       {
         openId,
         appId: ENV.appId,
         name: options.name || "",
+        sessionVersion,
       },
       options,
     );
@@ -174,6 +181,7 @@ class SDKServer {
       openId: payload.openId,
       appId: payload.appId,
       name: payload.name,
+      sessionVersion: payload.sessionVersion,
     })
       .setProtectedHeader({ alg: "HS256", typ: "JWT" })
       .setExpirationTime(expirationSeconds)
@@ -182,7 +190,7 @@ class SDKServer {
 
   async verifySession(
     cookieValue: string | undefined | null,
-  ): Promise<{ openId: string; appId: string; name: string } | null> {
+  ): Promise<{ openId: string; appId: string; name: string; sessionVersion: number } | null> {
     if (!cookieValue) {
       return null;
     }
@@ -192,7 +200,7 @@ class SDKServer {
       const { payload } = await jwtVerify(cookieValue, secretKey, {
         algorithms: ["HS256"],
       });
-      const { openId, appId, name } = payload as Record<string, unknown>;
+      const { openId, appId, name, sessionVersion } = payload as Record<string, unknown>;
 
       if (!isNonEmptyString(openId)) {
         console.warn("[Auth] Session has no user");
@@ -203,6 +211,7 @@ class SDKServer {
         openId,
         appId: isNonEmptyString(appId) ? appId : "",
         name: isNonEmptyString(name) ? name : "",
+        sessionVersion: typeof sessionVersion === "number" ? sessionVersion : 0,
       };
     } catch (error) {
       console.warn("[Auth] Session verification failed", String(error));
@@ -272,6 +281,10 @@ class SDKServer {
 
     if (!user) {
       throw ForbiddenError("User not found");
+    }
+
+    if ((user.sessionVersion ?? 0) !== session.sessionVersion) {
+      throw ForbiddenError("Invalid session cookie");
     }
 
     await db.upsertUser({

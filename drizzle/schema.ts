@@ -18,8 +18,14 @@ export const users = mysqlTable("users", {
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
   lastSignedIn: timestamp("lastSignedIn").defaultNow().notNull(),
+  // Incremented when an operator resets the password, so earlier session tokens stop working.
+  sessionVersion: int("sessionVersion").default(0).notNull(),
   // lower(trim(email)), or NULL when email is missing or blank. Lookups use this indexed column.
-  emailKey: varchar("emailKey", { length: 320 }).generatedAlwaysAs(sql`nullif(lower(trim(\`email\`)), '')`, { mode: "virtual" }),
+  // CASE is used instead of NULLIF so the generated column is valid on TiDB.
+  emailKey: varchar("emailKey", { length: 320 }).generatedAlwaysAs(
+    sql`case when trim(\`email\`) = '' then null else lower(trim(\`email\`)) end`,
+    { mode: "virtual" },
+  ),
 }, (t) => [
   index("users_emailKey_idx").on(t.emailKey),
 ]);
@@ -67,6 +73,17 @@ export const rateEvents = mysqlTable("rateEvents", {
  */
 export const phoneSignInLocks = mysqlTable("phoneSignInLocks", {
   phoneHash: varchar("phoneHash", { length: 64 }).primaryKey(),
+});
+
+/**
+ * Records an operator password reset. Never stores the password or its hash.
+ */
+export const passwordResetAudits = mysqlTable("passwordResetAudits", {
+  id: int("id").autoincrement().primaryKey(),
+  actorUserId: int("actorUserId"),
+  actorKind: varchar("actorKind", { length: 32 }).notNull(),
+  targetUserId: int("targetUserId").notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
 });
 
 /**

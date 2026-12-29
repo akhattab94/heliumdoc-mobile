@@ -99,7 +99,27 @@ DEALLOCATE PREPARE stmt;
 --> statement-breakpoint
 SET @exist := (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' AND COLUMN_NAME = 'emailKey');
 --> statement-breakpoint
-SET @sql := IF(@exist = 0, 'ALTER TABLE `users` ADD `emailKey` varchar(320) GENERATED ALWAYS AS (nullif(lower(trim(`email`)), '''')) VIRTUAL', 'SELECT 1');
+SET @sql := IF(@exist = 0, 'ALTER TABLE `users` ADD `emailKey` varchar(320) GENERATED ALWAYS AS (case when trim(`email`) = '''' then null else lower(trim(`email`)) end) VIRTUAL', 'SELECT 1');
+--> statement-breakpoint
+PREPARE stmt FROM @sql;
+--> statement-breakpoint
+EXECUTE stmt;
+--> statement-breakpoint
+DEALLOCATE PREPARE stmt;
+--> statement-breakpoint
+SET @exist := (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' AND COLUMN_NAME = 'emailKey' AND GENERATION_EXPRESSION LIKE '%nullif%');
+--> statement-breakpoint
+SET @sql := IF(@exist > 0, 'ALTER TABLE `users` DROP COLUMN `emailKey`', 'SELECT 1');
+--> statement-breakpoint
+PREPARE stmt FROM @sql;
+--> statement-breakpoint
+EXECUTE stmt;
+--> statement-breakpoint
+DEALLOCATE PREPARE stmt;
+--> statement-breakpoint
+SET @exist := (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' AND COLUMN_NAME = 'emailKey');
+--> statement-breakpoint
+SET @sql := IF(@exist = 0, 'ALTER TABLE `users` ADD `emailKey` varchar(320) GENERATED ALWAYS AS (case when trim(`email`) = '''' then null else lower(trim(`email`)) end) VIRTUAL', 'SELECT 1');
 --> statement-breakpoint
 PREPARE stmt FROM @sql;
 --> statement-breakpoint
@@ -116,3 +136,22 @@ PREPARE stmt FROM @sql;
 EXECUTE stmt;
 --> statement-breakpoint
 DEALLOCATE PREPARE stmt;
+--> statement-breakpoint
+SET @exist := (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' AND COLUMN_NAME = 'sessionVersion');
+--> statement-breakpoint
+SET @sql := IF(@exist = 0, 'ALTER TABLE `users` ADD `sessionVersion` int NOT NULL DEFAULT 0', 'SELECT 1');
+--> statement-breakpoint
+PREPARE stmt FROM @sql;
+--> statement-breakpoint
+EXECUTE stmt;
+--> statement-breakpoint
+DEALLOCATE PREPARE stmt;
+--> statement-breakpoint
+CREATE TABLE IF NOT EXISTS `passwordResetAudits` (
+	`id` int AUTO_INCREMENT NOT NULL,
+	`actorUserId` int,
+	`actorKind` varchar(32) NOT NULL,
+	`targetUserId` int NOT NULL,
+	`createdAt` timestamp NOT NULL DEFAULT (now()),
+	CONSTRAINT `passwordResetAudits_id` PRIMARY KEY(`id`)
+);

@@ -4,7 +4,7 @@ import { drizzle } from "drizzle-orm/mysql2";
 import mysql from "mysql2/promise";
 import { describeDb, testDatabaseUrl } from "./helpers/test-db";
 import { appRouter } from "../server/routers";
-import { phoneSignInLocks, userCredentials, users } from "../drizzle/schema";
+import { passwordResetAudits, phoneSignInLocks, userCredentials, users } from "../drizzle/schema";
 import type { TrpcContext } from "../server/_core/context";
 import { createPhoneCode, phoneLockKey } from "../server/lib/sign-in";
 
@@ -115,5 +115,52 @@ describeDb("auth and booking against local MySQL", () => {
     expect(locks).toHaveLength(1);
     expect(locks[0].phoneHash).toHaveLength(64);
     expect(locks[0].phoneHash).not.toContain("5555");
+  });
+
+  it("refuses a password reset from a caller who is not an admin", async () => {
+    const email = `noadmin-${Date.now()}@example.test`;
+    await db.insert(users).values({ openId: `noadmin_${Date.now()}`, name: "No Admin", email, loginMethod: "email" });
+    const [user] = await db.select().from(users).where(eq(users.email, email));
+    const caller = appRouter.createCaller({ ...context(), user });
+    await expect(caller.auth.adminSetEmailPassword({ email, password: "correct-horse" })).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+  });
+
+  it("ends an old session after an admin password reset and writes an audit row without secrets", async () => {
+    const email = `reset-${Date.now()}@example.test`;
+    const password = "correct-horse";
+    const registered = await appRouter.createCaller(context()).auth.registerWithEmail({
+      email,
+      password,
+      name: "Reset Patient",
+    });
+    const oldToken = registered.sessionToken;
+    const [patient] = await db.select().from(users).where(eq(users.email, email));
+    const adminOpenId = `admin_${Date.now()}`;
+    await db.insert(users).values({ openId: adminOpenId, name: "Admin", loginMethod: "email", role: "admin" });
+    const [admin] = await db.select().from(users).where(eq(users.openId, adminOpenId));
+    await appRouter.createCaller({ ...context(), user: admin }).auth.adminSetEmailPassword({
+      email,
+      password: "new-correct-horse",
+    });
+    const [after] = await db.select().from(users).where(eq(users.id, patient.id));
+    expect(after.sessionVersion).toBe((patient.sessionVersion ?? 0) + 1);
+    const { sdk } = await import("../server/_core/sdk");
+    await expect(
+      sdk.authenticateRequest({
+        headers: { authorization: `Bearer ${oldToken}` },
+      } as TrpcContext["req"]),
+    ).rejects.toBeTruthy();
+    const fresh = await appRouter.createCaller(context()).auth.loginWithEmail({ email, password: "new-correct-horse" });
+    expect(fresh.user.id).toBe(patient.id);
+    const audits = await db.select().from(passwordResetAudits).where(eq(passwordResetAudits.targetUserId, patient.id));
+    expect(audits).toHaveLength(1);
+    expect(audits[0].actorUserId).toBe(admin.id);
+    expect(audits[0].actorKind).toBe("admin");
+    const dumped = JSON.stringify(audits[0]);
+    expect(dumped).not.toContain(password);
+    expect(dumped).not.toContain("new-correct-horse");
+    expect(dumped).not.toMatch(/scrypt\$/);
   });
 });

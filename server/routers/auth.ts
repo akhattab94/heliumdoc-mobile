@@ -4,6 +4,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { SESSION_MS } from "../../shared/const.js";
 import { phoneSignInLocks, userCredentials, users, type User } from "../../drizzle/schema";
+import { applyEmailPasswordReset } from "../lib/password-reset";
 import type { TrpcContext } from "../_core/context";
 import { setSessionCookie } from "../_core/cookies";
 import { sdk } from "../_core/sdk";
@@ -68,7 +69,11 @@ async function findUsersByEmail(db: Db, email: string) {
 
 /** Web keeps the session in an httpOnly cookie; the phone apps keep the returned token in secure storage. */
 async function signIn(ctx: TrpcContext, user: User) {
-  const sessionToken = await sdk.createSessionToken(user.openId, { name: user.name || "Patient", expiresInMs: SESSION_MS });
+  const sessionToken = await sdk.createSessionToken(user.openId, {
+    name: user.name || "Patient",
+    expiresInMs: SESSION_MS,
+    sessionVersion: user.sessionVersion ?? 0,
+  });
   setSessionCookie(ctx.req, ctx.res, sessionToken, SESSION_MS);
   return {
     success: true,
@@ -218,7 +223,7 @@ export const authRouter = router({
    */
   adminSetEmailPassword: adminProcedure
     .input(z.object({ email: emailInput, password: newPassword }))
-    .mutation(async ({ input }) => {
+    .mutation(async ({ ctx, input }) => {
       const db = await requireDb();
       const email = normalizeEmail(input.email);
       const passwordHash = await hashPassword(input.password);
@@ -232,19 +237,17 @@ export const authRouter = router({
         if (user.loginMethod !== "email") {
           throw new TRPCError({ code: "BAD_REQUEST", message: "That account does not use email sign-in." });
         }
-        const [creds] = await tx.select().from(userCredentials).where(eq(userCredentials.userId, user.id)).limit(1);
-        if (creds) {
-          await tx.update(userCredentials).set({ passwordHash, email }).where(eq(userCredentials.userId, user.id));
-        } else {
-          try {
-            await tx.insert(userCredentials).values({ userId: user.id, email, passwordHash });
-          } catch (error) {
-            if (isDuplicateEntry(error)) throw emailTaken();
-            throw error;
-          }
-        }
-        if (user.email !== email) {
-          await tx.update(users).set({ email }).where(eq(users.id, user.id));
+        try {
+          await applyEmailPasswordReset(tx, {
+            userId: user.id,
+            email,
+            passwordHash,
+            actorUserId: ctx.user.id,
+            actorKind: "admin",
+          });
+        } catch (error) {
+          if (isDuplicateEntry(error)) throw emailTaken();
+          throw error;
         }
         return user.id;
       });

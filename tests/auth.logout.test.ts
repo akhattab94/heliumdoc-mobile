@@ -28,6 +28,7 @@ function createAuthContext(): { ctx: TrpcContext; clearedCookies: CookieCall[] }
     updatedAt: new Date(),
     lastSignedIn: new Date(),
     emailKey: "sample@example.com",
+    sessionVersion: 0,
   };
   
   const ctx: TrpcContext = {
