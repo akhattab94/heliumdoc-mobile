@@ -1,4 +1,5 @@
 import type { Request } from "express";
+import { ENV } from "./env";
 
 function originOf(url: string | undefined): string | null {
   try {
@@ -6,13 +7,6 @@ function originOf(url: string | undefined): string | null {
   } catch {
     return null;
   }
-}
-
-function allowedOrigins(): string[] {
-  return (process.env.ALLOWED_ORIGINS ?? "")
-    .split(",")
-    .map((o: string) => o.trim().replace(/\/+$/, ""))
-    .filter(Boolean);
 }
 
 function previewOrigins(): string[] {
@@ -35,15 +29,15 @@ export function isAllowedOrigin(origin: string, req: Request): boolean {
     return false; // includes the opaque origin "null"
   }
 
-  if (allowedOrigins().includes(page.origin)) return true;
+  if (ENV.allowedOrigins.includes(page.origin)) return true;
   if (previewOrigins().includes(page.origin)) return true;
 
-  if (process.env.NODE_ENV === "production") return false;
+  if (!ENV.isDevelopment) return false;
 
   if (["localhost", "127.0.0.1"].includes(page.hostname)) return true;
 
   // Local preview sandboxes serve the app at 8081-<id> and this API at 3000-<id>.
-  // Use the Host header only; never x-forwarded-host. Dropped entirely in production.
+  // Use the Host header only; never x-forwarded-host. Development only.
   const host = req.headers.host || "";
   if (page.host.startsWith("8081-") && page.host.replace(/^8081-/, "3000-") === host) return true;
 

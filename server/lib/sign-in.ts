@@ -23,19 +23,29 @@ export function normalizePhone(countryCode: string, phone: string): string | nul
   return country && /^\+[1-9]\d{9,14}$/.test(full) ? full : null;
 }
 
-/** Stored values that mean the same Qatar/UAE number, including older rows without a country code. */
+/**
+ * Stored values that mean this exact international number.
+ * Includes a leading-zero national form, but not a bare local number that could belong to another country.
+ */
 export function phoneLookupValues(normalized: string): string[] {
   const digits = normalized.replace(/\D/g, "");
   const values = new Set<string>([normalized, digits, `+${digits}`]);
   for (const country of ["974", "971"]) {
     if (digits.startsWith(country) && digits.length > country.length) {
       const local = digits.slice(country.length);
-      values.add(local);
       values.add(`0${local}`);
       values.add(`${country}${local}`);
+      values.add(`00${country}${local}`);
     }
   }
   return [...values];
+}
+
+/** If more than one phone account matches, refuse rather than guessing. */
+export function pickUniquePhoneAccount<T>(matches: T[]): T | "none" | "ambiguous" {
+  if (matches.length === 0) return "none";
+  if (matches.length > 1) return "ambiguous";
+  return matches[0];
 }
 
 /** Counts one event and refuses when there have been too many. Shared by every server through the database. */
