@@ -27,6 +27,11 @@ CREATE TABLE IF NOT EXISTS `userCredentials` (
 	CONSTRAINT `userCredentials_email_unique` UNIQUE(`email`)
 );
 --> statement-breakpoint
+CREATE TABLE IF NOT EXISTS `phoneSignInLocks` (
+	`phone` varchar(20) NOT NULL,
+	CONSTRAINT `phoneSignInLocks_phone` PRIMARY KEY(`phone`)
+);
+--> statement-breakpoint
 SET @exist := (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'appointments' AND COLUMN_NAME = 'holdsSlot');
 --> statement-breakpoint
 SET @sql := IF(@exist = 0, 'ALTER TABLE `appointments` ADD `holdsSlot` int GENERATED ALWAYS AS ((case when `status` = ''cancelled'' then null else 1 end)) VIRTUAL', 'SELECT 1');
@@ -69,7 +74,27 @@ DEALLOCATE PREPARE stmt;
 --> statement-breakpoint
 SET @exist := (SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' AND INDEX_NAME = 'users_email_unique');
 --> statement-breakpoint
-SET @sql := IF(@exist = 0, 'CREATE UNIQUE INDEX `users_email_unique` ON `users` (`email`)', 'SELECT 1');
+SET @sql := IF(@exist > 0, 'DROP INDEX `users_email_unique` ON `users`', 'SELECT 1');
+--> statement-breakpoint
+PREPARE stmt FROM @sql;
+--> statement-breakpoint
+EXECUTE stmt;
+--> statement-breakpoint
+DEALLOCATE PREPARE stmt;
+--> statement-breakpoint
+SET @exist := (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' AND COLUMN_NAME = 'emailKey');
+--> statement-breakpoint
+SET @sql := IF(@exist = 0, 'ALTER TABLE `users` ADD `emailKey` varchar(320) GENERATED ALWAYS AS (nullif(lower(trim(`email`)), '''')) VIRTUAL', 'SELECT 1');
+--> statement-breakpoint
+PREPARE stmt FROM @sql;
+--> statement-breakpoint
+EXECUTE stmt;
+--> statement-breakpoint
+DEALLOCATE PREPARE stmt;
+--> statement-breakpoint
+SET @exist := (SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' AND INDEX_NAME = 'users_emailKey_idx');
+--> statement-breakpoint
+SET @sql := IF(@exist = 0, 'CREATE INDEX `users_emailKey_idx` ON `users` (`emailKey`)', 'SELECT 1');
 --> statement-breakpoint
 PREPARE stmt FROM @sql;
 --> statement-breakpoint

@@ -18,10 +18,10 @@ export const users = mysqlTable("users", {
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
   lastSignedIn: timestamp("lastSignedIn").defaultNow().notNull(),
+  // lower(trim(email)), or NULL when email is missing or blank. Lookups use this indexed column.
+  emailKey: varchar("emailKey", { length: 320 }).generatedAlwaysAs(sql`nullif(lower(trim(\`email\`)), '')`, { mode: "virtual" }),
 }, (t) => [
-  // Lookups use lower(trim(email)). Unique so two password-backed accounts cannot share an address.
-  // MySQL unique indexes allow more than one NULL, so phone-only accounts stay valid.
-  uniqueIndex("users_email_unique").on(t.email),
+  index("users_emailKey_idx").on(t.emailKey),
 ]);
 
 export type User = typeof users.$inferSelect;
@@ -60,6 +60,13 @@ export const rateEvents = mysqlTable("rateEvents", {
   keyHash: varchar("keyHash", { length: 64 }).notNull(),
   createdAt: timestamp("createdAt").notNull(),
 }, (t) => [index("rateEvents_key_idx").on(t.keyHash, t.createdAt)]);
+
+/**
+ * One row per phone being signed in. The primary key is locked FOR UPDATE until the sign-in transaction commits.
+ */
+export const phoneSignInLocks = mysqlTable("phoneSignInLocks", {
+  phone: varchar("phone", { length: 20 }).primaryKey(),
+});
 
 /**
  * Medical specialties table

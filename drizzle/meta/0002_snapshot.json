@@ -1759,15 +1759,26 @@
           "notNull": true,
           "autoincrement": false,
           "default": "(now())"
+        },
+        "emailKey": {
+          "name": "emailKey",
+          "type": "varchar(320)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false,
+          "generated": {
+            "as": "nullif(lower(trim(`email`)), '')",
+            "type": "virtual"
+          }
         }
       },
       "indexes": {
-        "users_email_unique": {
-          "name": "users_email_unique",
+        "users_emailKey_idx": {
+          "name": "users_emailKey_idx",
           "columns": [
-            "email"
+            "emailKey"
           ],
-          "isUnique": true
+          "isUnique": false
         }
       },
       "foreignKeys": {},
@@ -1787,6 +1798,30 @@
           ]
         }
       },
+      "checkConstraint": {}
+    },
+    "phoneSignInLocks": {
+      "name": "phoneSignInLocks",
+      "columns": {
+        "phone": {
+          "name": "phone",
+          "type": "varchar(20)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "phoneSignInLocks_phone": {
+          "name": "phoneSignInLocks_phone",
+          "columns": [
+            "phone"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
       "checkConstraint": {}
     }
   },

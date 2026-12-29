@@ -602,9 +602,9 @@ Expo runtime variables (prefixed with `EXPO_PUBLIC_`):
 
 ## Before migrating a database that has bookings
 
-Migration `0002` lets a slot hold one booking, and makes `users.email` unique. Pause new bookings for a short window while the unique slot index is built, so a booking cannot land between the check and the index.
+Migration `0002` lets a slot hold one booking, and indexes a normalised email key. Password-backed accounts stay unique through `userCredentials.email`. Other sign-in paths may still share a contact email. Pause new bookings for a short window while the unique slot index is built, so a booking cannot land between the check and the index.
 
-Look first. The script is read-only. It prints the latest `__drizzle_migrations.created_at`, duplicate `users.email` values, and live bookings that share a slot after normalising times and dates:
+Look first. The script is read-only. It checks the migration ledger against the journal, duplicate normalised emails, empty-string emails, and live bookings that share a slot after normalising times and dates. It prints user ids and counts only:
 
 ```bash
 npx tsx scripts/check-double-bookings.ts
@@ -622,6 +622,8 @@ If a migrate run stops halfway, finish it with:
 npx tsx scripts/recover-migration-0002.ts
 ```
 
+The recovery script refuses to run unless migration `0001` is applied. When it finishes, it records `0002` in `__drizzle_migrations`, so a later `drizzle-kit migrate` skips it.
+
 ### Rolling back migration 0002
 
 1. Pause bookings.
@@ -630,7 +632,9 @@ npx tsx scripts/recover-migration-0002.ts
 ```sql
 ALTER TABLE `appointments` DROP INDEX `appointments_one_per_slot`;
 ALTER TABLE `appointments` DROP COLUMN `holdsSlot`;
-DROP INDEX `users_email_unique` ON `users`;
+DROP INDEX `users_emailKey_idx` ON `users`;
+ALTER TABLE `users` DROP COLUMN `emailKey`;
+DROP TABLE IF EXISTS `phoneSignInLocks`;
 DROP TABLE IF EXISTS `phoneCodes`;
 DROP TABLE IF EXISTS `rateEvents`;
 -- Drop `userCredentials` only if no patient has set a password you still need.
@@ -640,7 +644,7 @@ DROP TABLE IF EXISTS `rateEvents`;
 
 If you roll the **app** back to a version that does not know about the unique slot index, and the index is still in the database, a second booking of the same slot is refused by MySQL and the old app returns **500**. Keep the new app, or drop the index as part of a planned rollback.
 
-Existing `loginMethod='email'` users keep their `userId`. They cannot register again with the same email. After you have verified who owns the account, set a password with `scripts/admin-reset-email-password.ts` or `auth.adminSetEmailPassword`.
+Existing `loginMethod='email'` users keep their `userId`. They cannot register again with the same email. After you have verified who owns the account, set a password with `scripts/admin-reset-email-password.ts` (password on stdin) or `auth.adminSetEmailPassword`. Recovery is limited to email-login accounts.
 
 ---
 
