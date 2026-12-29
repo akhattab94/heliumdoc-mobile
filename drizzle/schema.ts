@@ -18,7 +18,11 @@ export const users = mysqlTable("users", {
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
   lastSignedIn: timestamp("lastSignedIn").defaultNow().notNull(),
-});
+}, (t) => [
+  // Lookups use lower(trim(email)). Unique so two password-backed accounts cannot share an address.
+  // MySQL unique indexes allow more than one NULL, so phone-only accounts stay valid.
+  uniqueIndex("users_email_unique").on(t.email),
+]);
 
 export type User = typeof users.$inferSelect;
 export type InsertUser = typeof users.$inferInsert;

@@ -1,4 +1,4 @@
-CREATE TABLE `phoneCodes` (
+CREATE TABLE IF NOT EXISTS `phoneCodes` (
 	`id` int AUTO_INCREMENT NOT NULL,
 	`phoneHash` varchar(64) NOT NULL,
 	`codeHash` varchar(64) NOT NULL,
@@ -8,14 +8,14 @@ CREATE TABLE `phoneCodes` (
 	CONSTRAINT `phoneCodes_id` PRIMARY KEY(`id`)
 );
 --> statement-breakpoint
-CREATE TABLE `rateEvents` (
+CREATE TABLE IF NOT EXISTS `rateEvents` (
 	`id` int AUTO_INCREMENT NOT NULL,
 	`keyHash` varchar(64) NOT NULL,
 	`createdAt` timestamp NOT NULL,
 	CONSTRAINT `rateEvents_id` PRIMARY KEY(`id`)
 );
 --> statement-breakpoint
-CREATE TABLE `userCredentials` (
+CREATE TABLE IF NOT EXISTS `userCredentials` (
 	`id` int AUTO_INCREMENT NOT NULL,
 	`userId` int NOT NULL,
 	`email` varchar(320) NOT NULL,
@@ -27,7 +27,52 @@ CREATE TABLE `userCredentials` (
 	CONSTRAINT `userCredentials_email_unique` UNIQUE(`email`)
 );
 --> statement-breakpoint
-ALTER TABLE `appointments` ADD `holdsSlot` int GENERATED ALWAYS AS ((case when `status` = 'cancelled' then null else 1 end)) VIRTUAL;--> statement-breakpoint
-ALTER TABLE `appointments` ADD CONSTRAINT `appointments_one_per_slot` UNIQUE(`doctorId`,`appointmentDate`,`startTime`,`holdsSlot`);--> statement-breakpoint
-CREATE INDEX `phoneCodes_phoneHash_idx` ON `phoneCodes` (`phoneHash`);--> statement-breakpoint
-CREATE INDEX `rateEvents_key_idx` ON `rateEvents` (`keyHash`,`createdAt`);
+SET @exist := (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'appointments' AND COLUMN_NAME = 'holdsSlot');
+--> statement-breakpoint
+SET @sql := IF(@exist = 0, 'ALTER TABLE `appointments` ADD `holdsSlot` int GENERATED ALWAYS AS ((case when `status` = ''cancelled'' then null else 1 end)) VIRTUAL', 'SELECT 1');
+--> statement-breakpoint
+PREPARE stmt FROM @sql;
+--> statement-breakpoint
+EXECUTE stmt;
+--> statement-breakpoint
+DEALLOCATE PREPARE stmt;
+--> statement-breakpoint
+SET @exist := (SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'appointments' AND INDEX_NAME = 'appointments_one_per_slot');
+--> statement-breakpoint
+SET @sql := IF(@exist = 0, 'ALTER TABLE `appointments` ADD CONSTRAINT `appointments_one_per_slot` UNIQUE(`doctorId`,`appointmentDate`,`startTime`,`holdsSlot`)', 'SELECT 1');
+--> statement-breakpoint
+PREPARE stmt FROM @sql;
+--> statement-breakpoint
+EXECUTE stmt;
+--> statement-breakpoint
+DEALLOCATE PREPARE stmt;
+--> statement-breakpoint
+SET @exist := (SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'phoneCodes' AND INDEX_NAME = 'phoneCodes_phoneHash_idx');
+--> statement-breakpoint
+SET @sql := IF(@exist = 0, 'CREATE INDEX `phoneCodes_phoneHash_idx` ON `phoneCodes` (`phoneHash`)', 'SELECT 1');
+--> statement-breakpoint
+PREPARE stmt FROM @sql;
+--> statement-breakpoint
+EXECUTE stmt;
+--> statement-breakpoint
+DEALLOCATE PREPARE stmt;
+--> statement-breakpoint
+SET @exist := (SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'rateEvents' AND INDEX_NAME = 'rateEvents_key_idx');
+--> statement-breakpoint
+SET @sql := IF(@exist = 0, 'CREATE INDEX `rateEvents_key_idx` ON `rateEvents` (`keyHash`,`createdAt`)', 'SELECT 1');
+--> statement-breakpoint
+PREPARE stmt FROM @sql;
+--> statement-breakpoint
+EXECUTE stmt;
+--> statement-breakpoint
+DEALLOCATE PREPARE stmt;
+--> statement-breakpoint
+SET @exist := (SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' AND INDEX_NAME = 'users_email_unique');
+--> statement-breakpoint
+SET @sql := IF(@exist = 0, 'CREATE UNIQUE INDEX `users_email_unique` ON `users` (`email`)', 'SELECT 1');
+--> statement-breakpoint
+PREPARE stmt FROM @sql;
+--> statement-breakpoint
+EXECUTE stmt;
+--> statement-breakpoint
+DEALLOCATE PREPARE stmt;

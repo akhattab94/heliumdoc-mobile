@@ -576,8 +576,9 @@ Available environment variables:
 | Variable | Description |
 |----------|-------------|
 | `DATABASE_URL` | MySQL/TiDB connection string |
-| `JWT_SECRET` | Session signing secret. The server will not start in production without it |
+| `JWT_SECRET` | Session signing secret, at least 32 characters. The server will not start in any environment without it. For local development set a long random value in `.env`. CI and tests may use an obviously test-only value |
 | `ALLOWED_ORIGINS` | Comma-separated web addresses that may call the API with a patient's session |
+| `EXPO_WEB_PREVIEW_URL`, `EXPO_PACKAGER_PROXY_URL` | Extra preview origins allowed to call the API. Production does not infer origins from the request host |
 | `INTERNAL_SERVICE_TOKEN` | Lets our own jobs send reminders and referral messages, in the `x-service-token` header |
 | `SMS_WEBHOOK_URL`, `SMS_WEBHOOK_TOKEN` | Where sign-in codes are sent. Phone sign-in stays hidden until the address is set |
 | `TRUST_PROXY_HOPS` | Number of proxies in front of the server (default 1). Sign-in limits depend on it |
@@ -601,11 +602,45 @@ Expo runtime variables (prefixed with `EXPO_PUBLIC_`):
 
 ## Before migrating a database that has bookings
 
-Migration `0002` lets a slot hold one booking. It fails if two live bookings already share one, so look first:
+Migration `0002` lets a slot hold one booking, and makes `users.email` unique. Pause new bookings for a short window while the unique slot index is built, so a booking cannot land between the check and the index.
+
+Look first. The script is read-only. It prints the latest `__drizzle_migrations.created_at`, duplicate `users.email` values, and live bookings that share a slot after normalising times and dates:
 
 ```bash
 npx tsx scripts/check-double-bookings.ts
 ```
+
+If the check is clean:
+
+```bash
+npx drizzle-kit migrate
+```
+
+If a migrate run stops halfway, finish it with:
+
+```bash
+npx tsx scripts/recover-migration-0002.ts
+```
+
+### Rolling back migration 0002
+
+1. Pause bookings.
+2. Drop the slot rule, then the generated column, then the new tables if you must undo sign-in storage:
+
+```sql
+ALTER TABLE `appointments` DROP INDEX `appointments_one_per_slot`;
+ALTER TABLE `appointments` DROP COLUMN `holdsSlot`;
+DROP INDEX `users_email_unique` ON `users`;
+DROP TABLE IF EXISTS `phoneCodes`;
+DROP TABLE IF EXISTS `rateEvents`;
+-- Drop `userCredentials` only if no patient has set a password you still need.
+```
+
+3. Delete the `0002` row from `__drizzle_migrations` only after those objects are gone.
+
+If you roll the **app** back to a version that does not know about the unique slot index, and the index is still in the database, a second booking of the same slot is refused by MySQL and the old app returns **500**. Keep the new app, or drop the index as part of a planned rollback.
+
+Existing `loginMethod='email'` users keep their `userId`. They cannot register again with the same email. After you have verified who owns the account, set a password with `scripts/admin-reset-email-password.ts` or `auth.adminSetEmailPassword`.
 
 ---
 
@@ -1156,7 +1191,7 @@ describe.skip("auth.logout", () => {
     expect(clearedCookies[0]?.options).toMatchObject({
       maxAge: -1,
       secure: true,
-      sameSite: "none",
+      sameSite: "lax",
       httpOnly: true,
       path: "/",
     });
