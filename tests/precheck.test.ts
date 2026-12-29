@@ -3,8 +3,7 @@ import {
   findBookingProblems,
   isStoredMidnight,
   ledgerStatus,
-  MIGRATION_0001_WHEN,
-  MIGRATION_0002_WHEN,
+  migrationJournal,
   normalizeTime,
 } from "../server/lib/precheck";
 
@@ -27,8 +26,9 @@ describe("migration pre-check helpers", () => {
   });
 
   it("accepts the ledger only when 0001 is applied or 0002 is already recorded", () => {
-    expect(ledgerStatus(MIGRATION_0001_WHEN, false)).toEqual({ ok: true, state: "ready-for-0002" });
-    expect(ledgerStatus(MIGRATION_0002_WHEN, false)).toEqual({ ok: true, state: "0002-already-applied" });
+    const journal = migrationJournal();
+    expect(ledgerStatus(journal.when0001, false)).toEqual({ ok: true, state: "ready-for-0002" });
+    expect(ledgerStatus(journal.when0002, false)).toEqual({ ok: true, state: "0002-already-applied" });
     expect(ledgerStatus(null, true).ok).toBe(false);
     expect(ledgerStatus(1, false).ok).toBe(false);
   });

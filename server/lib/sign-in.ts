@@ -15,6 +15,11 @@ function keyed(kind: string, value: string): string {
   return createHmac("sha256", ENV.cookieSecret).update(`${kind}:${value}`).digest("hex");
 }
 
+/** Same keyed hash style as phoneCodes: the raw number is not stored. */
+export function phoneLockKey(phone: string): string {
+  return keyed("phone-lock", phone);
+}
+
 /** "+974" and "055 550 101" become "+97455550101". Returns null when it cannot be a phone number. */
 export function normalizePhone(countryCode: string, phone: string): string | null {
   const country = countryCode.replace(/\D/g, "");
@@ -24,8 +29,10 @@ export function normalizePhone(countryCode: string, phone: string): string | nul
 }
 
 /**
- * Stored values that mean this exact international number.
- * Includes a leading-zero national form, but not a bare local number that could belong to another country.
+ * Stored values that still include a country code.
+ * Supported legacy forms: +974…, 974…, and 00974…. A leading-zero national form
+ * or a bare local number is not matched, because those can belong to another country.
+ * Sign-in input is still normalised with the chosen country code before lookup.
  */
 export function phoneLookupValues(normalized: string): string[] {
   const digits = normalized.replace(/\D/g, "");
@@ -33,7 +40,6 @@ export function phoneLookupValues(normalized: string): string[] {
   for (const country of ["974", "971"]) {
     if (digits.startsWith(country) && digits.length > country.length) {
       const local = digits.slice(country.length);
-      values.add(`0${local}`);
       values.add(`${country}${local}`);
       values.add(`00${country}${local}`);
     }

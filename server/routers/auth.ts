@@ -15,7 +15,7 @@ import { isDuplicateEntry } from "../lib/errors";
 import { normalizeEmail, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from "../lib/email";
 import { isDirectLoopbackRequest } from "../lib/loopback";
 import { hashPassword, verifyPassword } from "../lib/passwords";
-import { createPhoneCode, limit, normalizePhone, phoneLookupValues, pickUniquePhoneAccount, redeemPhoneCode } from "../lib/sign-in";
+import { createPhoneCode, limit, normalizePhone, phoneLockKey, phoneLookupValues, pickUniquePhoneAccount, redeemPhoneCode } from "../lib/sign-in";
 
 const HOUR = 60 * 60_000;
 const QUARTER_HOUR = 15 * 60_000;
@@ -124,8 +124,9 @@ export const authRouter = router({
       await redeemPhoneCode(db, phone, input.otp);
 
       const user = await db.transaction(async (tx) => {
-        await tx.insert(phoneSignInLocks).values({ phone }).onDuplicateKeyUpdate({ set: { phone } });
-        const [locked] = await tx.select().from(phoneSignInLocks).where(eq(phoneSignInLocks.phone, phone)).for("update");
+        const phoneHash = phoneLockKey(phone);
+        await tx.insert(phoneSignInLocks).values({ phoneHash }).onDuplicateKeyUpdate({ set: { phoneHash } });
+        const [locked] = await tx.select().from(phoneSignInLocks).where(eq(phoneSignInLocks.phoneHash, phoneHash)).for("update");
         if (!locked) {
           throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Could not start phone sign-in. Please try again." });
         }

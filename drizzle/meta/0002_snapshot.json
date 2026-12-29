@@ -1803,9 +1803,9 @@
     "phoneSignInLocks": {
       "name": "phoneSignInLocks",
       "columns": {
-        "phone": {
-          "name": "phone",
-          "type": "varchar(20)",
+        "phoneHash": {
+          "name": "phoneHash",
+          "type": "varchar(64)",
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
@@ -1814,10 +1814,10 @@
       "indexes": {},
       "foreignKeys": {},
       "compositePrimaryKeys": {
-        "phoneSignInLocks_phone": {
-          "name": "phoneSignInLocks_phone",
+        "phoneSignInLocks_phoneHash": {
+          "name": "phoneSignInLocks_phoneHash",
           "columns": [
-            "phone"
+            "phoneHash"
           ]
         }
       },

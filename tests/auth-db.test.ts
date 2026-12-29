@@ -2,13 +2,11 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import mysql from "mysql2/promise";
+import { describeDb, testDatabaseUrl } from "./helpers/test-db";
 import { appRouter } from "../server/routers";
 import { phoneSignInLocks, userCredentials, users } from "../drizzle/schema";
 import type { TrpcContext } from "../server/_core/context";
-import { createPhoneCode } from "../server/lib/sign-in";
-
-const url = process.env.DATABASE_URL;
-const describeDb = url ? describe : describe.skip;
+import { createPhoneCode, phoneLockKey } from "../server/lib/sign-in";
 
 function context(overrides: Partial<TrpcContext["req"]> = {}): TrpcContext {
   return {
@@ -33,8 +31,8 @@ describeDb("auth and booking against local MySQL", () => {
 
   beforeAll(async () => {
     process.env.JWT_SECRET = process.env.JWT_SECRET || "ci-test-only-jwt-secret-not-for-production";
-    pool = mysql.createPool(url!);
-    db = drizzle(url!);
+    pool = mysql.createPool(testDatabaseUrl!);
+    db = drizzle(testDatabaseUrl!);
   });
 
   afterAll(async () => {
@@ -113,7 +111,9 @@ describeDb("auth and booking against local MySQL", () => {
     expect(won).toBe(1);
     const rows = await db.select().from(users).where(eq(users.phone, phone));
     expect(rows.filter((r) => r.loginMethod === "phone")).toHaveLength(1);
-    const locks = await db.select().from(phoneSignInLocks).where(eq(phoneSignInLocks.phone, phone));
+    const locks = await db.select().from(phoneSignInLocks).where(eq(phoneSignInLocks.phoneHash, phoneLockKey(phone)));
     expect(locks).toHaveLength(1);
+    expect(locks[0].phoneHash).toHaveLength(64);
+    expect(locks[0].phoneHash).not.toContain("5555");
   });
 });

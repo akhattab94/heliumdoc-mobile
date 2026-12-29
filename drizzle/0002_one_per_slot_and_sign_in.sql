@@ -28,8 +28,23 @@ CREATE TABLE IF NOT EXISTS `userCredentials` (
 );
 --> statement-breakpoint
 CREATE TABLE IF NOT EXISTS `phoneSignInLocks` (
-	`phone` varchar(20) NOT NULL,
-	CONSTRAINT `phoneSignInLocks_phone` PRIMARY KEY(`phone`)
+	`phoneHash` varchar(64) NOT NULL,
+	CONSTRAINT `phoneSignInLocks_phoneHash` PRIMARY KEY(`phoneHash`)
+);
+--> statement-breakpoint
+SET @exist := (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'phoneSignInLocks' AND COLUMN_NAME = 'phone');
+--> statement-breakpoint
+SET @sql := IF(@exist > 0, 'DROP TABLE `phoneSignInLocks`', 'SELECT 1');
+--> statement-breakpoint
+PREPARE stmt FROM @sql;
+--> statement-breakpoint
+EXECUTE stmt;
+--> statement-breakpoint
+DEALLOCATE PREPARE stmt;
+--> statement-breakpoint
+CREATE TABLE IF NOT EXISTS `phoneSignInLocks` (
+	`phoneHash` varchar(64) NOT NULL,
+	CONSTRAINT `phoneSignInLocks_phoneHash` PRIMARY KEY(`phoneHash`)
 );
 --> statement-breakpoint
 SET @exist := (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'appointments' AND COLUMN_NAME = 'holdsSlot');

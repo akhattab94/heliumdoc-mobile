@@ -576,6 +576,7 @@ Available environment variables:
 | Variable | Description |
 |----------|-------------|
 | `DATABASE_URL` | MySQL/TiDB connection string |
+| `TEST_DATABASE_URL` | Throwaway loopback database for `pnpm test` suites that write rows. The database name must be `testdb`, `verify`, or end in `_test`. Those suites skip unless this is set |
 | `JWT_SECRET` | Session signing secret, at least 32 characters. The server will not start in any environment without it. For local development set a long random value in `.env`. CI and tests may use an obviously test-only value |
 | `ALLOWED_ORIGINS` | Comma-separated web addresses that may call the API with a patient's session |
 | `EXPO_WEB_PREVIEW_URL`, `EXPO_PACKAGER_PROXY_URL` | Extra preview origins allowed to call the API. Production does not infer origins from the request host |

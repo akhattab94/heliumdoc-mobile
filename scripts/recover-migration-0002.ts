@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import mysql from "mysql2/promise";
-import { MIGRATION_0001_WHEN, MIGRATION_0002_WHEN, ledgerStatus } from "../server/lib/precheck";
+import { ledgerStatus, migrationJournal } from "../server/lib/precheck";
 
 async function main() {
   if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is not set");
@@ -34,7 +34,8 @@ async function main() {
     }
     const ledger = ledgerStatus(latest, tableMissing);
     if (!ledger.ok) throw new Error(ledger.reason);
-    if (ledger.state === "ready-for-0002" && latest !== MIGRATION_0001_WHEN) {
+    const { when0001, when0002 } = migrationJournal();
+    if (ledger.state === "ready-for-0002" && latest !== when0001) {
       throw new Error("Migration 0001 is not applied yet.");
     }
 
@@ -43,7 +44,7 @@ async function main() {
     }
 
     if (ledger.state !== "0002-already-applied") {
-      await db.query("insert into `__drizzle_migrations` (`hash`, `created_at`) values (?, ?)", [hash, MIGRATION_0002_WHEN]);
+      await db.query("insert into `__drizzle_migrations` (`hash`, `created_at`) values (?, ?)", [hash, when0002]);
     }
     console.log("Migration 0002 objects are present and recorded.");
   } finally {

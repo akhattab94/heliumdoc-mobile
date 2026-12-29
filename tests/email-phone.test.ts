@@ -13,11 +13,12 @@ describe("email and phone lookup", () => {
     expect(passwordProblem("correct-horse")).toBeNull();
   });
 
-  it("matches national forms of the same Qatar number, not a bare local number", () => {
+  it("matches country-coded legacy forms, not a national or bare local number", () => {
     const normalized = normalizePhone("+974", "055 550 202");
     expect(normalized).toBe("+97455550202");
     const values = phoneLookupValues(normalized!);
-    expect(values).toEqual(expect.arrayContaining(["+97455550202", "97455550202", "055550202"]));
+    expect(values).toEqual(expect.arrayContaining(["+97455550202", "97455550202", "0097455550202"]));
+    expect(values).not.toContain("055550202");
     expect(values).not.toContain("55550202");
   });
 

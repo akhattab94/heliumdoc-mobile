@@ -1,6 +1,18 @@
-/** Journal timestamps from drizzle/meta/_journal.json. */
-export const MIGRATION_0001_WHEN = 1768932350569;
-export const MIGRATION_0002_WHEN = 1798287685093;
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+function journalWhen(prefix: string): number {
+  const journal = JSON.parse(readFileSync(resolve("drizzle/meta/_journal.json"), "utf8")) as {
+    entries: { tag: string; when: number }[];
+  };
+  const entry = journal.entries.find((item) => item.tag.startsWith(prefix));
+  if (!entry) throw new Error(`Missing journal entry ${prefix}`);
+  return entry.when;
+}
+
+export function migrationJournal() {
+  return { when0001: journalWhen("0001_"), when0002: journalWhen("0002_") };
+}
 
 export function normalizeTime(value: string): string {
   const match = String(value).trim().match(/^(\d{1,2}):(\d{1,2})(?::\d{1,2})?$/);
@@ -18,12 +30,13 @@ export type LedgerStatus =
   | { ok: false; reason: string };
 
 export function ledgerStatus(latestCreatedAt: number | null, tableMissing: boolean): LedgerStatus {
+  const { when0001, when0002 } = migrationJournal();
   if (tableMissing || latestCreatedAt == null) {
     return { ok: false, reason: "No migration ledger. Apply migrations 0000 and 0001 before 0002." };
   }
-  if (latestCreatedAt === MIGRATION_0002_WHEN) return { ok: true, state: "0002-already-applied" };
-  if (latestCreatedAt === MIGRATION_0001_WHEN) return { ok: true, state: "ready-for-0002" };
-  if (latestCreatedAt < MIGRATION_0001_WHEN) {
+  if (latestCreatedAt === when0002) return { ok: true, state: "0002-already-applied" };
+  if (latestCreatedAt === when0001) return { ok: true, state: "ready-for-0002" };
+  if (latestCreatedAt < when0001) {
     return { ok: false, reason: "Migration 0001 is not applied yet." };
   }
   return { ok: false, reason: "The migration ledger is not in the expected state for applying 0002." };

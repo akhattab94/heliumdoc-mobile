@@ -5,9 +5,7 @@ import mysql from "mysql2/promise";
 import { appointments, users } from "../drizzle/schema";
 import { appRouter } from "../server/routers";
 import type { TrpcContext } from "../server/_core/context";
-
-const url = process.env.DATABASE_URL;
-const describeDb = url ? describe : describe.skip;
+import { describeDb, testDatabaseUrl } from "./helpers/test-db";
 
 describeDb("booking limit", () => {
   let db: ReturnType<typeof drizzle>;
@@ -15,8 +13,8 @@ describeDb("booking limit", () => {
 
   beforeAll(() => {
     process.env.JWT_SECRET = process.env.JWT_SECRET || "ci-test-only-jwt-secret-not-for-production";
-    pool = mysql.createPool(url!);
-    db = drizzle(url!);
+    pool = mysql.createPool(testDatabaseUrl!);
+    db = drizzle(testDatabaseUrl!);
   });
 
   afterAll(async () => {

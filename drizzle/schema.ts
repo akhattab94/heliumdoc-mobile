@@ -62,10 +62,11 @@ export const rateEvents = mysqlTable("rateEvents", {
 }, (t) => [index("rateEvents_key_idx").on(t.keyHash, t.createdAt)]);
 
 /**
- * One row per phone being signed in. The primary key is locked FOR UPDATE until the sign-in transaction commits.
+ * One row per phone being signed in. The key is a keyed hash, like phoneCodes.
+ * The primary key is locked FOR UPDATE until the sign-in transaction commits.
  */
 export const phoneSignInLocks = mysqlTable("phoneSignInLocks", {
-  phone: varchar("phone", { length: 20 }).primaryKey(),
+  phoneHash: varchar("phoneHash", { length: 64 }).primaryKey(),
 });
 
 /**
