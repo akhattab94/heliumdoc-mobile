@@ -1,251 +1,263 @@
-import { z } from "zod";
-import { router, publicProcedure, protectedProcedure } from "../_core/trpc";
-import { getDb } from "../db";
-import { users } from "../../drizzle/schema";
-import { eq, or } from "drizzle-orm";
-import * as crypto from "crypto";
+import { randomBytes } from "node:crypto";
 import { TRPCError } from "@trpc/server";
+import { and, eq, inArray } from "drizzle-orm";
+import { z } from "zod";
+import { SESSION_MS } from "../../shared/const.js";
+import { phoneSignInLocks, userCredentials, users, type User } from "../../drizzle/schema";
+import { applyEmailPasswordReset } from "../lib/password-reset";
+import type { TrpcContext } from "../_core/context";
+import { setSessionCookie } from "../_core/cookies";
+import { sdk } from "../_core/sdk";
+import { sendSms, smsConfigured } from "../_core/sms";
+import { adminProcedure, protectedProcedure, publicProcedure, router } from "../_core/trpc";
+import { getDb } from "../db";
+import { rememberDevPhoneCode } from "../lib/dev-otp";
+import { isDuplicateEntry } from "../lib/errors";
+import { normalizeEmail, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from "../lib/email";
+import { isDirectLoopbackRequest } from "../lib/loopback";
+import { hashPassword, verifyPassword } from "../lib/passwords";
+import { createPhoneCode, limit, normalizePhone, phoneLockKey, phoneLookupValues, pickUniquePhoneAccount, redeemPhoneCode } from "../lib/sign-in";
 
-// In-memory OTP storage (in production, use Redis or database)
-const otpStore = new Map<string, { otp: string; expiresAt: number; attempts: number }>();
+const HOUR = 60 * 60_000;
+const QUARTER_HOUR = 15 * 60_000;
 
-// Generate 6-digit OTP
-function generateOTP(): string {
-  return Math.floor(100000 + Math.random() * 900000).toString();
+const emailInput = z.string().trim().toLowerCase().email().max(320);
+const newPassword = z.string().min(PASSWORD_MIN_LENGTH, "Use at least 8 characters.").max(PASSWORD_MAX_LENGTH);
+const phoneInput = {
+  phone: z.string().min(6).max(20),
+  countryCode: z.string().max(5).default("+974"), // Qatar default
+};
+
+type Db = NonNullable<Awaited<ReturnType<typeof getDb>>>;
+
+async function requireDb() {
+  const db = await getDb();
+  if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database unavailable" });
+  return db;
 }
 
-// Hash password using SHA256 (in production, use bcrypt)
-function hashPassword(password: string): string {
-  return crypto.createHash("sha256").update(password).digest("hex");
+function parsePhone(input: { phone: string; countryCode: string }): string {
+  const phone = normalizePhone(input.countryCode, input.phone);
+  if (!phone) throw new TRPCError({ code: "BAD_REQUEST", message: "Check the phone number and try again." });
+  return phone;
 }
 
-// Generate session token
-function generateSessionToken(): string {
-  return crypto.randomBytes(32).toString("hex");
+// Many patients share one address on mobile networks, so limits per address are loose and limits per account are tight.
+const address = (ctx: TrpcContext) => ctx.req.ip ?? "unknown";
+
+const emailTaken = () =>
+  new TRPCError({
+    code: "CONFLICT",
+    message: "An account with this email already exists. Sign in, or ask the clinic to help you set a password.",
+  });
+
+function phoneSignInUnavailable() {
+  return new TRPCError({
+    code: "SERVICE_UNAVAILABLE",
+    message: "Phone sign-in isn't available right now. Please use email instead.",
+  });
+}
+
+function canOfferPhoneSignIn(ctx: TrpcContext): boolean {
+  if (smsConfigured()) return true;
+  return process.env.NODE_ENV === "development" && isDirectLoopbackRequest(ctx.req);
+}
+
+async function findUsersByEmail(db: Db, email: string) {
+  return db.select().from(users).where(eq(users.emailKey, email)).orderBy(users.id);
+}
+
+/** Web keeps the session in an httpOnly cookie; the phone apps keep the returned token in secure storage. */
+async function signIn(ctx: TrpcContext, user: User) {
+  const sessionToken = await sdk.createSessionToken(user.openId, {
+    name: user.name || "Patient",
+    expiresInMs: SESSION_MS,
+    sessionVersion: user.sessionVersion ?? 0,
+  });
+  setSessionCookie(ctx.req, ctx.res, sessionToken, SESSION_MS);
+  return {
+    success: true,
+    sessionToken,
+    user: {
+      id: user.id,
+      openId: user.openId,
+      name: user.name,
+      email: user.email,
+      phone: user.phone,
+      loginMethod: user.loginMethod,
+      lastSignedIn: user.lastSignedIn,
+    },
+  };
 }
 
 export const authRouter = router({
-  // Request OTP for phone login
+  /** Which ways of signing in work right now, so the app offers only those. */
+  methods: publicProcedure.query(({ ctx }) => ({
+    phone: canOfferPhoneSignIn(ctx),
+    email: true,
+  })),
+
   requestPhoneOTP: publicProcedure
-    .input(z.object({
-      phone: z.string().min(8).max(20),
-      countryCode: z.string().default("+974"), // Qatar default
-    }))
-    .mutation(async ({ input }) => {
-      const fullPhone = `${input.countryCode}${input.phone.replace(/^0+/, "")}`;
-      const otp = generateOTP();
-      
-      // Store OTP with 5 minute expiry
-      otpStore.set(fullPhone, {
-        otp,
-        expiresAt: Date.now() + 5 * 60 * 1000,
-        attempts: 0,
-      });
+    .input(z.object(phoneInput))
+    .mutation(async ({ ctx, input }) => {
+      if (!canOfferPhoneSignIn(ctx)) throw phoneSignInUnavailable();
+      const db = await requireDb();
+      const phone = parsePhone(input);
+      await limit(db, "code-address", address(ctx), 60, HOUR);
+      await limit(db, "code-phone", phone, 5, HOUR);
 
-      // In production, send SMS via Twilio/MessageBird
-      console.log(`[Auth] OTP for ${fullPhone}: ${otp}`);
-      
-      // For demo purposes, return success (in production, actually send SMS)
-      return { 
-        success: true, 
-        message: "OTP sent successfully",
-        // For demo only - remove in production
-        demoOTP: process.env.NODE_ENV === "development" ? otp : undefined,
+      const code = await createPhoneCode(db, phone);
+      if (smsConfigured() && !(await sendSms(phone, `${code} is your HeliumDoc sign-in code. It expires in 5 minutes. Never share it.`))) {
+        throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "We couldn't send the code. Please try again, or use email." });
+      }
+      // Never return the code. A local shortcut may keep it on this machine only.
+      if (!smsConfigured() && process.env.NODE_ENV === "development" && isDirectLoopbackRequest(ctx.req)) {
+        rememberDevPhoneCode(phone, code);
+      }
+      return {
+        success: true,
+        message: "Code sent",
       };
     }),
 
-  // Verify phone OTP and login/register
   verifyPhoneOTP: publicProcedure
-    .input(z.object({
-      phone: z.string().min(8).max(20),
-      countryCode: z.string().default("+974"),
-      otp: z.string().length(6),
-      name: z.string().optional(),
-    }))
-    .mutation(async ({ input }) => {
-      const fullPhone = `${input.countryCode}${input.phone.replace(/^0+/, "")}`;
-      const stored = otpStore.get(fullPhone);
+    .input(z.object({ ...phoneInput, otp: z.string().regex(/^\d{6}$/), name: z.string().trim().max(200).optional() }))
+    .mutation(async ({ ctx, input }) => {
+      const db = await requireDb();
+      const phone = parsePhone(input);
+      await limit(db, "verify-address", address(ctx), 200, HOUR);
+      await redeemPhoneCode(db, phone, input.otp);
 
-      if (!stored) {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: "No OTP request found. Please request a new OTP.",
-        });
-      }
+      const user = await db.transaction(async (tx) => {
+        const phoneHash = phoneLockKey(phone);
+        await tx.insert(phoneSignInLocks).values({ phoneHash }).onDuplicateKeyUpdate({ set: { phoneHash } });
+        const [locked] = await tx.select().from(phoneSignInLocks).where(eq(phoneSignInLocks.phoneHash, phoneHash)).for("update");
+        if (!locked) {
+          throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Could not start phone sign-in. Please try again." });
+        }
 
-      if (Date.now() > stored.expiresAt) {
-        otpStore.delete(fullPhone);
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: "OTP has expired. Please request a new one.",
-        });
-      }
-
-      if (stored.attempts >= 3) {
-        otpStore.delete(fullPhone);
-        throw new TRPCError({
-          code: "TOO_MANY_REQUESTS",
-          message: "Too many attempts. Please request a new OTP.",
-        });
-      }
-
-      if (stored.otp !== input.otp) {
-        stored.attempts++;
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: "Invalid OTP. Please try again.",
-        });
-      }
-
-      // OTP verified - delete it
-      otpStore.delete(fullPhone);
-
-      const db = await getDb();
-      if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database unavailable" });
-
-      // Find or create user
-      let user = await db.select().from(users).where(eq(users.phone, fullPhone)).then((r: any[]) => r[0]);
-
-      if (!user) {
-        // Create new user
-        const openId = `phone_${crypto.randomBytes(16).toString("hex")}`;
-        const result = await db.insert(users).values({
-          openId,
-          phone: fullPhone,
-          name: input.name || null,
-          loginMethod: "phone",
-        });
-        
-        user = await db.select().from(users).where(eq(users.id, Number((result as any).insertId))).then((r: any[]) => r[0]);
-      } else {
-        // Update last sign in
-        await db.update(users).set({ lastSignedIn: new Date() }).where(eq(users.id, user.id));
-      }
-
-      if (!user) {
-        throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Failed to create user" });
-      }
-
-      // Generate session token
-      const sessionToken = generateSessionToken();
-
-      return {
-        success: true,
-        sessionToken,
-        user: {
-          id: user.id,
-          openId: user.openId,
-          name: user.name,
-          email: user.email,
-          phone: user.phone,
-          loginMethod: user.loginMethod,
-          lastSignedIn: user.lastSignedIn,
-        },
-      };
-    }),
-
-  // Email login with password
-  loginWithEmail: publicProcedure
-    .input(z.object({
-      email: z.string().email(),
-      password: z.string().min(6),
-    }))
-    .mutation(async ({ input }) => {
-      const db = await getDb();
-      if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database unavailable" });
-
-      // For demo, we'll accept any password for existing users
-      // In production, store and verify hashed passwords
-      const user = await db.select().from(users).where(eq(users.email, input.email)).then((r: any[]) => r[0]);
-
-      if (!user) {
-        throw new TRPCError({
-          code: "NOT_FOUND",
-          message: "No account found with this email. Please register first.",
-        });
-      }
-
-      // Update last sign in
-      await db.update(users).set({ lastSignedIn: new Date() }).where(eq(users.id, user.id));
-
-      const sessionToken = generateSessionToken();
-
-      return {
-        success: true,
-        sessionToken,
-        user: {
-          id: user.id,
-          openId: user.openId,
-          name: user.name,
-          email: user.email,
-          phone: user.phone,
-          loginMethod: user.loginMethod,
-          lastSignedIn: user.lastSignedIn,
-        },
-      };
-    }),
-
-  // Register with email
-  registerWithEmail: publicProcedure
-    .input(z.object({
-      email: z.string().email(),
-      password: z.string().min(6),
-      name: z.string().min(2),
-      phone: z.string().optional(),
-    }))
-    .mutation(async ({ input }) => {
-      const db = await getDb();
-      if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database unavailable" });
-
-      // Check if email already exists
-      const existing = await db.select().from(users).where(eq(users.email, input.email)).then((r: any[]) => r[0]);
-
-      if (existing) {
-        throw new TRPCError({
-          code: "CONFLICT",
-          message: "An account with this email already exists.",
-        });
-      }
-
-      // Create new user
-      const openId = `email_${crypto.randomBytes(16).toString("hex")}`;
-      const result = await db.insert(users).values({
-        openId,
-        email: input.email,
-        name: input.name,
-        phone: input.phone || null,
-        loginMethod: "email",
+        // Only accounts created by proving this phone. A number typed into another account proves nothing.
+        const variants = phoneLookupValues(phone);
+        const matches = await tx
+          .select()
+          .from(users)
+          .where(and(inArray(users.phone, variants), eq(users.loginMethod, "phone")))
+          .orderBy(users.id);
+        const picked = pickUniquePhoneAccount(matches);
+        if (picked === "ambiguous") {
+          throw new TRPCError({
+            code: "CONFLICT",
+            message: "More than one account uses this phone. Please contact the clinic.",
+          });
+        }
+        if (picked !== "none") {
+          await tx.update(users).set({ lastSignedIn: new Date(), phone }).where(eq(users.id, picked.id));
+          return { ...picked, phone, lastSignedIn: new Date() };
+        }
+        const openId = `phone_${randomBytes(16).toString("hex")}`;
+        await tx.insert(users).values({ openId, phone, name: input.name || null, loginMethod: "phone" });
+        const [created] = await tx.select().from(users).where(eq(users.openId, openId)).limit(1);
+        if (!created) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Could not create the account." });
+        return created;
       });
-
-      const user = await db.select().from(users).where(eq(users.id, Number((result as any).insertId))).then((r: any[]) => r[0]);
-
-      if (!user) {
-        throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Failed to create user" });
-      }
-
-      const sessionToken = generateSessionToken();
-
-      return {
-        success: true,
-        sessionToken,
-        user: {
-          id: user.id,
-          openId: user.openId,
-          name: user.name,
-          email: user.email,
-          phone: user.phone,
-          loginMethod: user.loginMethod,
-          lastSignedIn: user.lastSignedIn,
-        },
-      };
+      return signIn(ctx, user);
     }),
 
-  // Update user profile
+  loginWithEmail: publicProcedure
+    .input(z.object({ email: emailInput, password: z.string().min(1).max(PASSWORD_MAX_LENGTH) }))
+    .mutation(async ({ ctx, input }) => {
+      const db = await requireDb();
+      const email = normalizeEmail(input.email);
+      await limit(db, "login-address", address(ctx), 100, QUARTER_HOUR);
+      await limit(db, "login-email-address", `${email} ${address(ctx)}`, 10, QUARTER_HOUR);
+      await limit(db, "login-email", email, 50, QUARTER_HOUR);
+
+      const [found] = await db
+        .select({ hash: userCredentials.passwordHash, user: users })
+        .from(userCredentials)
+        .innerJoin(users, eq(users.id, userCredentials.userId))
+        .where(eq(userCredentials.email, email))
+        .limit(1);
+      // One answer for a wrong password and an unknown email, so nobody can test who has an account here.
+      if (!(await verifyPassword(input.password, found?.hash))) {
+        throw new TRPCError({ code: "UNAUTHORIZED", message: "Email or password is incorrect." });
+      }
+      await db.update(users).set({ lastSignedIn: new Date() }).where(eq(users.id, found.user.id));
+      return signIn(ctx, found.user);
+    }),
+
+  registerWithEmail: publicProcedure
+    .input(z.object({ email: emailInput, password: newPassword, name: z.string().trim().min(2).max(200) }))
+    .mutation(async ({ ctx, input }) => {
+      const db = await requireDb();
+      await limit(db, "register-address", address(ctx), 30, HOUR);
+      const email = normalizeEmail(input.email);
+
+      // Any existing row with this address keeps its userId. Credentials are never attached here.
+      const existing = await findUsersByEmail(db, email);
+      if (existing.length > 0) throw emailTaken();
+
+      const passwordHash = await hashPassword(input.password);
+      const openId = `email_${randomBytes(16).toString("hex")}`;
+      try {
+        await db.transaction(async (tx) => {
+          const again = await tx.select({ id: users.id }).from(users).where(eq(users.emailKey, email)).limit(1);
+          if (again.length > 0) throw emailTaken();
+          const [created] = await tx
+            .insert(users)
+            .values({ openId, email, name: input.name, loginMethod: "email" });
+          await tx.insert(userCredentials).values({ userId: created.insertId, email, passwordHash });
+        });
+      } catch (error) {
+        if (error instanceof TRPCError) throw error;
+        if (isDuplicateEntry(error)) throw emailTaken();
+        throw error;
+      }
+      const [user] = await db.select().from(users).where(eq(users.openId, openId)).limit(1);
+      return signIn(ctx, user);
+    }),
+
+  /**
+   * Admin-operated recovery for an existing email-login account, including legacy rows that never set a password.
+   * Keeps the existing userId. The operator must already have verified who owns the account.
+   */
+  adminSetEmailPassword: adminProcedure
+    .input(z.object({ email: emailInput, password: newPassword }))
+    .mutation(async ({ ctx, input }) => {
+      const db = await requireDb();
+      const email = normalizeEmail(input.email);
+      const passwordHash = await hashPassword(input.password);
+      const userId = await db.transaction(async (tx) => {
+        const matches = await tx.select().from(users).where(eq(users.emailKey, email)).orderBy(users.id);
+        if (matches.length === 0) throw new TRPCError({ code: "NOT_FOUND", message: "No account uses that email." });
+        if (matches.length > 1) {
+          throw new TRPCError({ code: "CONFLICT", message: "More than one account uses that email. Resolve the duplicates first." });
+        }
+        const user = matches[0];
+        if (user.loginMethod !== "email") {
+          throw new TRPCError({ code: "BAD_REQUEST", message: "That account does not use email sign-in." });
+        }
+        try {
+          await applyEmailPasswordReset(tx, {
+            userId: user.id,
+            email,
+            passwordHash,
+            actorUserId: ctx.user.id,
+            actorKind: "admin",
+          });
+        } catch (error) {
+          if (isDuplicateEntry(error)) throw emailTaken();
+          throw error;
+        }
+        return user.id;
+      });
+      return { success: true, userId };
+    }),
+
+  // Update user profile. Email and phone are left out: changing either must first prove the patient controls it.
   updateProfile: protectedProcedure
     .input(z.object({
       name: z.string().min(2).optional(),
-      email: z.string().email().optional(),
-      phone: z.string().min(8).max(20).optional(),
       dateOfBirth: z.string().optional(),
       gender: z.enum(["male", "female", "other"]).optional(),
     }))
@@ -255,8 +267,6 @@ export const authRouter = router({
 
       const updateData: Record<string, any> = {};
       if (input.name) updateData.name = input.name;
-      if (input.email) updateData.email = input.email;
-      if (input.phone) updateData.phone = input.phone;
       if (input.gender) updateData.gender = input.gender;
       if (input.dateOfBirth) updateData.dateOfBirth = new Date(input.dateOfBirth);
 

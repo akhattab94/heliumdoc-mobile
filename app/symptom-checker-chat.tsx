@@ -16,6 +16,7 @@ import { useColors } from "@/hooks/use-colors";
 
 // Import data
 import symptomsData from "@/data/symptoms-database.json";
+import { EMERGENCY_NUMBERS, urgencyFromSymptoms, WHEN_TO_CALL } from "@/shared/urgency";
 
 type Message = {
   id: string;
@@ -25,11 +26,14 @@ type Message = {
   selectedOption?: string;
 };
 
+// Two messages can be added within the same millisecond, so time alone is not a unique key.
+let messageCount = 0;
+const nextId = () => String(++messageCount);
+
 type PatientInfo = {
   age: string;
   gender: "male" | "female" | "";
   symptoms: string[];
-  answers: Record<string, string | string[]>;
 };
 
 export default function SymptomCheckerChatScreen() {
@@ -39,23 +43,20 @@ export default function SymptomCheckerChatScreen() {
   const fadeAnim = useRef(new Animated.Value(0)).current;
 
   const [messages, setMessages] = useState<Message[]>([]);
-  const [currentStep, setCurrentStep] = useState<"welcome" | "age" | "gender" | "body_region" | "symptoms" | "follow_up" | "more_symptoms" | "analyzing" | "complete">("welcome");
+  const [currentStep, setCurrentStep] = useState<"welcome" | "age" | "gender" | "body_region" | "symptoms" | "more_symptoms" | "complete">("welcome");
   const [patientInfo, setPatientInfo] = useState<PatientInfo>({
     age: "",
     gender: "",
     symptoms: [],
-    answers: {},
   });
   const [inputValue, setInputValue] = useState("");
   const [selectedBodyRegion, setSelectedBodyRegion] = useState<string | null>(null);
-  const [currentFollowUpIndex, setCurrentFollowUpIndex] = useState(0);
-  const [followUpQuestions, setFollowUpQuestions] = useState<typeof symptomsData.follow_up_questions>([]);
 
   useEffect(() => {
     // Start conversation
-    addBotMessage("Hello! I'm your AI health assistant. I'll help you understand your symptoms and guide you to the right care.");
+    addBotMessage("Hello! I'll ask a few questions about your symptoms and tell you how soon to see a doctor.");
     setTimeout(() => {
-      addBotMessage("Before we begin, please note: This is not a medical diagnosis. Always consult a healthcare professional for proper medical advice.");
+      addBotMessage(`This is not a diagnosis. ${WHEN_TO_CALL} ${EMERGENCY_NUMBERS}`);
       setTimeout(() => {
         setCurrentStep("age");
         addBotMessage("Let's start. How old are you?");
@@ -78,34 +79,39 @@ export default function SymptomCheckerChatScreen() {
   const addBotMessage = (text: string) => {
     setMessages((prev) => [
       ...prev,
-      { id: Date.now().toString(), type: "bot", text },
+      { id: nextId(), type: "bot", text },
     ]);
   };
 
   const addUserMessage = (text: string) => {
+    // Answering takes the choices away, so a second quick tap cannot count as an answer to the next question.
     setMessages((prev) => [
-      ...prev,
-      { id: Date.now().toString(), type: "user", text },
+      ...prev.filter((m) => m.type === "bot" || m.type === "user"),
+      { id: nextId(), type: "user", text },
     ]);
   };
 
   const addOptionsMessage = (options: { id: string; label: string }[]) => {
     setMessages((prev) => [
       ...prev,
-      { id: Date.now().toString(), type: "options", options },
+      { id: nextId(), type: "options", options },
     ]);
   };
 
   const addBodySelectorMessage = () => {
     setMessages((prev) => [
       ...prev,
-      { id: Date.now().toString(), type: "body_selector" },
+      { id: nextId(), type: "body_selector" },
     ]);
   };
 
   const handleAgeSubmit = () => {
     if (!inputValue.trim()) return;
     const age = inputValue.trim();
+    if (!/^\d{1,3}$/.test(age) || Number(age) > 120) {
+      addBotMessage("Please enter your age in years, as a number.");
+      return;
+    }
     addUserMessage(`${age} years old`);
     setPatientInfo((prev) => ({ ...prev, age }));
     setInputValue("");
@@ -141,7 +147,7 @@ export default function SymptomCheckerChatScreen() {
     setTimeout(() => {
       setCurrentStep("symptoms");
       const regionSymptoms = symptomsData.symptoms.filter((s) => s.region === regionId);
-      addBotMessage(`What symptoms are you experiencing in your ${region.name.toLowerCase()}? Select all that apply:`);
+      addBotMessage(`Which symptom do you have? Pick one, and you can add more after.`);
       addOptionsMessage(regionSymptoms.map((s) => ({ id: s.id, label: s.name })));
     }, 500);
   };
@@ -153,71 +159,23 @@ export default function SymptomCheckerChatScreen() {
     const newSymptoms = [...patientInfo.symptoms, symptomId];
     setPatientInfo((prev) => ({ ...prev, symptoms: newSymptoms }));
     addUserMessage(symptom.name);
-    
-    // Check if symptom has follow-up questions
-    const followUps = symptom.follow_up_questions || [];
-    const relevantFollowUps = symptomsData.follow_up_questions.filter((q) =>
-      followUps.includes(q.id)
-    );
-    
-    if (relevantFollowUps.length > 0) {
-      setFollowUpQuestions(relevantFollowUps);
-      setCurrentFollowUpIndex(0);
-      setCurrentStep("follow_up");
-      askFollowUpQuestion(relevantFollowUps[0]);
-    } else {
-      askForMoreSymptoms(newSymptoms);
+    if (urgencyFromSymptoms([symptomId]) === "emergency") {
+      addBotMessage(`${symptom.name} can be an emergency. Do not finish this check first. ${EMERGENCY_NUMBERS}`);
     }
-  };
-
-  const askFollowUpQuestion = (question: typeof symptomsData.follow_up_questions[0]) => {
-    setTimeout(() => {
-      addBotMessage(question.question);
-      if (question.type === "single_choice" || question.type === "multi_choice") {
-        addOptionsMessage(question.options?.map((o) => ({ id: o.value, label: o.label })) || []);
-      } else if (question.type === "yes_no") {
-        addOptionsMessage([
-          { id: "yes", label: "Yes" },
-          { id: "no", label: "No" },
-        ]);
-      } else if (question.type === "duration") {
-        addOptionsMessage(question.options?.map((o) => ({ id: o.value, label: o.label })) || []);
-      }
-    }, 500);
-  };
-
-  const handleFollowUpAnswer = (answerId: string, answerLabel: string) => {
-    addUserMessage(answerLabel);
     
-    const currentQuestion = followUpQuestions[currentFollowUpIndex];
-    setPatientInfo((prev) => ({
-      ...prev,
-      answers: { ...prev.answers, [currentQuestion.id]: answerId },
-    }));
-    
-    const nextIndex = currentFollowUpIndex + 1;
-    if (nextIndex < followUpQuestions.length) {
-      setCurrentFollowUpIndex(nextIndex);
-      askFollowUpQuestion(followUpQuestions[nextIndex]);
-    } else {
-      askForMoreSymptoms(patientInfo.symptoms);
-    }
+    askForMoreSymptoms(newSymptoms);
   };
 
   const askForMoreSymptoms = (currentSymptoms: string[]) => {
     setCurrentStep("more_symptoms");
+    // Always ask, however many were given: the one left out could be the one that matters.
     setTimeout(() => {
-      if (currentSymptoms.length < 3) {
-        addBotMessage("Do you have any other symptoms?");
-        addOptionsMessage([
-          { id: "more_same", label: "Yes, in the same area" },
-          { id: "more_different", label: "Yes, in a different area" },
-          { id: "no_more", label: "No, that's all" },
-        ]);
-      } else {
-        addBotMessage("I have enough information. Let me analyze your symptoms...");
-        startAnalysis();
-      }
+      addBotMessage(currentSymptoms.length === 1 ? "Do you have any other symptoms?" : "Anything else?");
+      addOptionsMessage([
+        { id: "more_same", label: "Yes, in the same area" },
+        { id: "more_different", label: "Yes, in a different area" },
+        { id: "no_more", label: "No, that's all" },
+      ]);
     }, 500);
   };
 
@@ -227,60 +185,35 @@ export default function SymptomCheckerChatScreen() {
       setCurrentStep("symptoms");
       const regionSymptoms = symptomsData.symptoms
         .filter((s) => s.region === selectedBodyRegion && !patientInfo.symptoms.includes(s.id));
-      addBotMessage("What other symptoms are you experiencing?");
+      addBotMessage("Which other symptom do you have?");
       addOptionsMessage(regionSymptoms.map((s) => ({ id: s.id, label: s.name })));
     } else if (choice === "more_different") {
       addUserMessage("Yes, in a different area");
       setCurrentStep("body_region");
       addBotMessage("Select another body region:");
       addBodySelectorMessage();
-    } else {
+    } else if (choice === "no_more") {
       addUserMessage("No, that's all");
-      addBotMessage("Thank you. Let me analyze your symptoms...");
-      startAnalysis();
+      showResult();
     }
   };
 
-  const startAnalysis = () => {
-    setCurrentStep("analyzing");
-    
-    // Simulate analysis with loading messages
-    setTimeout(() => {
-      addBotMessage("Analyzing your symptoms...");
-    }, 500);
-    setTimeout(() => {
-      addBotMessage("Checking against our medical database...");
-    }, 1500);
-    setTimeout(() => {
-      addBotMessage("Determining urgency level...");
-    }, 2500);
-    setTimeout(() => {
-      // Navigate to results
-      router.push({
-        pathname: "/symptom-results" as any,
-        params: {
-          symptoms: JSON.stringify(patientInfo.symptoms),
-          age: patientInfo.age,
-          gender: patientInfo.gender,
-          answers: JSON.stringify(patientInfo.answers),
-        },
-      });
-    }, 3500);
+  const showResult = () => {
+    setCurrentStep("complete");
+    router.push({ pathname: "/symptom-results", params: { symptoms: JSON.stringify(patientInfo.symptoms) } });
   };
 
   const resetConversation = () => {
     setMessages([]);
     setCurrentStep("welcome");
-    setPatientInfo({ age: "", gender: "", symptoms: [], answers: {} });
+    setPatientInfo({ age: "", gender: "", symptoms: [] });
     setSelectedBodyRegion(null);
-    setCurrentFollowUpIndex(0);
-    setFollowUpQuestions([]);
     
     // Restart conversation
     setTimeout(() => {
-      addBotMessage("Hello! I'm your AI health assistant. I'll help you understand your symptoms and guide you to the right care.");
+      addBotMessage("Hello! I'll ask a few questions about your symptoms and tell you how soon to see a doctor.");
       setTimeout(() => {
-        addBotMessage("Before we begin, please note: This is not a medical diagnosis. Always consult a healthcare professional for proper medical advice.");
+        addBotMessage(`This is not a diagnosis. ${WHEN_TO_CALL} ${EMERGENCY_NUMBERS}`);
         setTimeout(() => {
           setCurrentStep("age");
           addBotMessage("Let's start. How old are you?");
@@ -316,20 +249,18 @@ export default function SymptomCheckerChatScreen() {
       );
     }
 
-    if (message.type === "options" && isLastOptionsMessage && currentStep !== "analyzing") {
+    if (message.type === "options" && isLastOptionsMessage && currentStep !== "complete") {
       return (
         <View key={message.id} className="flex-row flex-wrap gap-2 mb-3 ml-10">
           {message.options?.map((option) => (
             <TouchableOpacity
               key={option.id}
-              className="bg-surface border border-border rounded-full px-4 py-2 active:bg-primary/10"
+              className="bg-surface border border-border rounded-full px-4 py-3 active:bg-primary/10"
               onPress={() => {
                 if (currentStep === "gender") {
                   handleGenderSelect(option.id as "male" | "female");
                 } else if (currentStep === "symptoms") {
                   handleSymptomSelect(option.id);
-                } else if (currentStep === "follow_up") {
-                  handleFollowUpAnswer(option.id, option.label);
                 } else if (currentStep === "more_symptoms") {
                   handleMoreSymptomsChoice(option.id);
                 }
@@ -405,8 +336,8 @@ export default function SymptomCheckerChatScreen() {
             <Ionicons name="arrow-back" size={24} color={colors.foreground} />
           </TouchableOpacity>
           <View className="flex-1">
-            <Text className="text-xl font-bold text-foreground">AI Health Assistant</Text>
-            <Text className="text-sm text-muted">Conversational Symptom Check</Text>
+            <Text className="text-xl font-bold text-foreground">Symptom Checker</Text>
+            <Text className="text-sm text-muted">Step by step</Text>
           </View>
           <TouchableOpacity
             className="bg-surface p-2 rounded-full"
@@ -426,16 +357,6 @@ export default function SymptomCheckerChatScreen() {
           <Animated.View style={{ opacity: fadeAnim }}>
             {messages.map((msg, idx) => renderMessage(msg, idx))}
             
-            {currentStep === "analyzing" && (
-              <View className="flex-row items-center ml-10 mt-2">
-                <View className="flex-row gap-1">
-                  <View className="w-2 h-2 rounded-full bg-primary" />
-                  <View className="w-2 h-2 rounded-full bg-primary" style={{ opacity: 0.7 }} />
-                  <View className="w-2 h-2 rounded-full bg-primary" style={{ opacity: 0.4 }} />
-                </View>
-                <Text className="text-muted text-sm ml-2">Analyzing...</Text>
-              </View>
-            )}
           </Animated.View>
         </ScrollView>
 
@@ -465,7 +386,7 @@ export default function SymptomCheckerChatScreen() {
 
         {/* Disclaimer Footer */}
         <View className="px-4 py-2 bg-warning/10">
-          <Text className="text-xs text-center text-warning">
+          <Text className="text-sm text-center text-foreground">
             This tool provides general health information only. It is not a substitute for professional medical advice.
           </Text>
         </View>

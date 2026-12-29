@@ -1,7 +1,7 @@
 /** @type {const} */
 const themeColors = {
   primary: { light: '#0D9488', dark: '#14B8A6' },
-  primaryDark: { light: '#0F766E', dark: '#0D9488' },
+  primaryDark: { light: '#0F766E', dark: '#0F766E' },
   secondary: { light: '#06B6D4', dark: '#22D3EE' },
   background: { light: '#F8FAFC', dark: '#0F172A' },
   surface: { light: '#FFFFFF', dark: '#1E293B' },

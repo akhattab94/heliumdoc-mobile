@@ -1,5 +1,7 @@
 import { z } from "zod";
-import { eq, desc, sql } from "drizzle-orm";
+import { randomBytes } from "node:crypto";
+import { TRPCError } from "@trpc/server";
+import { and, desc, eq, gte, sql } from "drizzle-orm";
 import { publicProcedure, protectedProcedure, router } from "../_core/trpc";
 import { getDb } from "../db";
 import { loyaltyTiers, userLoyalty, loyaltyTransactions, rewards, userRewards } from "../../drizzle/schema";
@@ -136,89 +138,57 @@ export const loyaltyRouter = router({
     .input(z.object({ rewardId: z.number() }))
     .mutation(async ({ ctx, input }) => {
       const db = await getDb();
-      if (!db) throw new Error("Database not available");
+      if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database unavailable" });
 
-      // Get reward
-      const reward = await db
+      const [reward] = await db
         .select()
         .from(rewards)
-        .where(eq(rewards.id, input.rewardId))
+        .where(and(eq(rewards.id, input.rewardId), eq(rewards.isActive, true)))
         .limit(1);
+      if (!reward) throw new TRPCError({ code: "NOT_FOUND", message: "This reward is no longer available" });
 
-      if (reward.length === 0) {
-        throw new Error("Reward not found");
-      }
+      const code = `HD${randomBytes(6).toString("hex").toUpperCase()}`;
+      const expiresAt = new Date(Date.now() + (reward.validDays || 30) * 86_400_000);
 
-      // Get user loyalty
-      const userLoyaltyRecord = await db
-        .select()
-        .from(userLoyalty)
-        .where(eq(userLoyalty.userId, ctx.user.id))
-        .limit(1);
+      // All or nothing. Each update carries its own condition, so two taps at once cannot spend the same points
+      // or take the last reward twice.
+      await db.transaction(async (tx) => {
+        const [spent] = await tx
+          .update(userLoyalty)
+          .set({ totalPoints: sql`${userLoyalty.totalPoints} - ${reward.pointsCost}` })
+          .where(and(eq(userLoyalty.userId, ctx.user.id), gte(userLoyalty.totalPoints, reward.pointsCost)));
+        if (spent.affectedRows === 0) throw new TRPCError({ code: "BAD_REQUEST", message: "You do not have enough points for this reward" });
 
-      if (userLoyaltyRecord.length === 0) {
-        throw new Error("No loyalty record found");
-      }
+        const [counted] = await tx
+          .update(rewards)
+          .set({ currentRedemptions: sql`coalesce(${rewards.currentRedemptions}, 0) + 1` })
+          .where(
+            and(
+              eq(rewards.id, reward.id),
+              sql`(${rewards.maxRedemptions} is null or coalesce(${rewards.currentRedemptions}, 0) < ${rewards.maxRedemptions})`,
+            ),
+          );
+        if (counted.affectedRows === 0) throw new TRPCError({ code: "CONFLICT", message: "This reward has just run out" });
 
-      if (userLoyaltyRecord[0].totalPoints < reward[0].pointsCost) {
-        throw new Error("Insufficient points");
-      }
-
-      // Check max redemptions
-      if (reward[0].maxRedemptions && reward[0].currentRedemptions && 
-          reward[0].currentRedemptions >= reward[0].maxRedemptions) {
-        throw new Error("Reward is no longer available");
-      }
-
-      // Create transaction
-      const transactionResult = await db.insert(loyaltyTransactions).values({
-        userId: ctx.user.id,
-        type: "redeem",
-        points: -reward[0].pointsCost,
-        description: `Redeemed: ${reward[0].name}`,
-        referenceType: "reward",
-        referenceId: reward[0].id,
+        const [entry] = await tx.insert(loyaltyTransactions).values({
+          userId: ctx.user.id,
+          type: "redeem",
+          points: -reward.pointsCost,
+          description: `Redeemed: ${reward.name}`,
+          referenceType: "reward",
+          referenceId: reward.id,
+        });
+        await tx.insert(userRewards).values({
+          userId: ctx.user.id,
+          rewardId: reward.id,
+          transactionId: entry.insertId,
+          code,
+          status: "active",
+          expiresAt,
+        });
       });
 
-      // Generate unique code
-      const code = `HP${Date.now().toString(36).toUpperCase()}${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
-
-      // Calculate expiry date
-      const expiresAt = new Date();
-      expiresAt.setDate(expiresAt.getDate() + (reward[0].validDays || 30));
-
-      // Create user reward
-      await db.insert(userRewards).values({
-        userId: ctx.user.id,
-        rewardId: reward[0].id,
-        transactionId: Number(transactionResult[0].insertId),
-        code,
-        status: "active",
-        expiresAt,
-      });
-
-      // Update user points
-      await db
-        .update(userLoyalty)
-        .set({
-          totalPoints: userLoyaltyRecord[0].totalPoints - reward[0].pointsCost,
-        })
-        .where(eq(userLoyalty.userId, ctx.user.id));
-
-      // Update reward redemption count
-      await db
-        .update(rewards)
-        .set({
-          currentRedemptions: (reward[0].currentRedemptions || 0) + 1,
-        })
-        .where(eq(rewards.id, reward[0].id));
-
-      return {
-        success: true,
-        code,
-        expiresAt,
-        message: `Successfully redeemed ${reward[0].name}`,
-      };
+      return { success: true, code, expiresAt, message: `You redeemed ${reward.name}` };
     }),
 
   // Get user's redeemed rewards

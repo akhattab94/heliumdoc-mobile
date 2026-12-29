@@ -1,5 +1,7 @@
 import "@/global.css";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { Ionicons, MaterialIcons } from "@expo/vector-icons";
+import { useFonts } from "expo-font";
 import { Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -32,6 +34,10 @@ export default function RootLayout() {
 
   const [insets, setInsets] = useState<EdgeInsets>(initialInsets);
   const [frame, setFrame] = useState<Rect>(initialFrame);
+
+  // Registers the icon fonts while web pages are pre-built. Without it the pre-built page has empty icons, the
+  // browser's first draw does not match it, and React throws the page away and starts again.
+  useFonts({ ...Ionicons.font, ...MaterialIcons.font });
 
   // Initialize Manus runtime for cookie injection from parent container
   useEffect(() => {
@@ -91,7 +97,6 @@ export default function RootLayout() {
             <Stack.Screen name="book-appointment" />
             <Stack.Screen name="symptom-analysis" />
             <Stack.Screen name="login" />
-            <Stack.Screen name="payment" />
             <Stack.Screen name="notifications" />
             <Stack.Screen name="symptom-checker-chat" />
             <Stack.Screen name="symptom-results" />

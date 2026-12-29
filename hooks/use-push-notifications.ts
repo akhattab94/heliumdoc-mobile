@@ -51,7 +51,6 @@ export function usePushNotifications() {
       }
 
       if (finalStatus !== "granted") {
-        console.log("[Push] Permission not granted");
         return null;
       }
 
@@ -61,12 +60,9 @@ export function usePushNotifications() {
           projectId: projectId || undefined,
         });
         token = tokenData.data;
-        console.log("[Push] Token:", token);
-      } catch (error) {
-        console.error("[Push] Failed to get token:", error);
+      } catch {
+        console.error("[Push] Failed to get token");
       }
-    } else {
-      console.log("[Push] Web platform - push notifications limited");
     }
 
     return token;
@@ -99,7 +95,6 @@ export function usePushNotifications() {
       (response) => {
         const data = response.notification.request.content.data;
         // Handle navigation based on notification data
-        console.log("[Push] Notification tapped:", data);
       }
     );
 

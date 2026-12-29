@@ -1,25 +1,14 @@
 import { useState } from "react";
-import { ScrollView, Text, View, Pressable, ActivityIndicator } from "react-native";
+import { ActivityIndicator, ScrollView, Text, TouchableOpacity, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter, useLocalSearchParams, Stack } from "expo-router";
 import { ScreenContainer } from "@/components/screen-container";
+import { LoadFailed } from "@/components/sign-in-prompt";
 import { useColors } from "@/hooks/use-colors";
 import { trpc } from "@/lib/trpc";
+import { addDays, clinicNow, formatDay, formatTime } from "@/shared/clinic-time";
 
-const getNextDays = () => {
-  const days = [];
-  const today = new Date();
-  for (let i = 0; i < 7; i++) {
-    const date = new Date(today);
-    date.setDate(today.getDate() + i);
-    days.push({
-      day: date.toLocaleDateString("en-US", { weekday: "short" }),
-      date: date.getDate(),
-      full: date.toISOString().split("T")[0],
-    });
-  }
-  return days;
-};
+const DAYS_SHOWN = 14;
 
 export default function DoctorProfileScreen() {
   const colors = useColors();
@@ -27,31 +16,31 @@ export default function DoctorProfileScreen() {
   const params = useLocalSearchParams<{ id: string }>();
   const doctorId = parseInt(params.id || "0");
   
-  const [selectedDate, setSelectedDate] = useState(getNextDays()[0].full);
+  const [chosenDate, setSelectedDate] = useState<string | null>(null);
   const [selectedTime, setSelectedTime] = useState<string | null>(null);
-  const days = getNextDays();
 
   // Fetch doctor data from API
   const { data: doctor, isLoading } = trpc.doctors.getById.useQuery({ id: doctorId });
   
-  // Fetch available slots for selected date
-  const { data: availableSlots, isLoading: slotsLoading } = trpc.doctors.getAvailableSlots.useQuery({
-    doctorId,
-    date: selectedDate,
+  // Days on the clinic's calendar, which can differ from the phone's.
+  const today = clinicNow(doctor?.hospitalCity).date;
+  const days = Array.from({ length: DAYS_SHOWN }, (_, i) => {
+    const full = addDays(today, i);
+    const [day, date] = formatDay(full).split(" ");
+    return { day, date, full };
   });
+  const selectedDate = chosenDate ?? today;
 
-  // Format time slot for display (24h to 12h)
-  const formatTime = (time: string) => {
-    const [hours, mins] = time.split(":").map(Number);
-    const period = hours >= 12 ? "PM" : "AM";
-    const displayHours = hours % 12 || 12;
-    return `${displayHours}:${mins.toString().padStart(2, "0")} ${period}`;
-  };
+  // Fetch available slots for selected date
+  const { data: availableSlots, isLoading: slotsLoading, isError: slotsFailed, refetch: retrySlots } = trpc.doctors.getAvailableSlots.useQuery(
+    { doctorId, date: selectedDate },
+    { enabled: !!doctor },
+  );
 
   if (isLoading) {
     return (
       <>
-        <Stack.Screen options={{ headerShown: true, title: "Doctor Profile", headerTintColor: "#fff", headerStyle: { backgroundColor: colors.primary } }} />
+        <Stack.Screen options={{ headerShown: true, title: "Doctor Profile", headerTintColor: "#fff", headerStyle: { backgroundColor: colors.primaryDark } }} />
         <ScreenContainer edges={["left", "right"]}>
           <View className="flex-1 items-center justify-center">
             <ActivityIndicator size="large" color={colors.primary} />
@@ -64,17 +53,17 @@ export default function DoctorProfileScreen() {
   if (!doctor) {
     return (
       <>
-        <Stack.Screen options={{ headerShown: true, title: "Doctor Profile", headerTintColor: "#fff", headerStyle: { backgroundColor: colors.primary } }} />
+        <Stack.Screen options={{ headerShown: true, title: "Doctor Profile", headerTintColor: "#fff", headerStyle: { backgroundColor: colors.primaryDark } }} />
         <ScreenContainer edges={["left", "right"]}>
           <View className="flex-1 items-center justify-center px-6">
             <Ionicons name="alert-circle" size={60} color={colors.muted} />
             <Text className="text-lg font-semibold text-foreground mt-4">Doctor not found</Text>
-            <Pressable
-              className="mt-4 bg-primary px-6 py-2 rounded-full"
+            <TouchableOpacity
+              className="mt-4 bg-primaryDark px-6 py-2 rounded-full"
               onPress={() => router.back()}
             >
               <Text className="text-white font-medium">Go Back</Text>
-            </Pressable>
+            </TouchableOpacity>
           </View>
         </ScreenContainer>
       </>
@@ -86,11 +75,11 @@ export default function DoctorProfileScreen() {
 
   return (
     <>
-      <Stack.Screen options={{ headerShown: true, title: "Doctor Profile", headerTintColor: "#fff", headerStyle: { backgroundColor: colors.primary } }} />
+      <Stack.Screen options={{ headerShown: true, title: "Doctor Profile", headerTintColor: "#fff", headerStyle: { backgroundColor: colors.primaryDark } }} />
       <ScreenContainer edges={["left", "right"]}>
         <ScrollView showsVerticalScrollIndicator={false}>
           {/* Doctor Header */}
-          <View className="bg-primary px-6 pt-6 pb-8" style={{ borderBottomLeftRadius: 24, borderBottomRightRadius: 24 }}>
+          <View className="bg-primaryDark px-6 pt-6 pb-8" style={{ borderBottomLeftRadius: 24, borderBottomRightRadius: 24 }}>
             <View className="flex-row items-center">
               <View className="w-24 h-24 rounded-full bg-white/20 items-center justify-center">
                 <Text className="text-white text-2xl font-bold">
@@ -99,8 +88,8 @@ export default function DoctorProfileScreen() {
               </View>
               <View className="flex-1 ml-4">
                 <Text className="text-2xl font-bold text-white">{doctor.name}</Text>
-                <Text className="text-base text-white/80">{doctor.specialtyName}</Text>
-                <Text className="text-sm text-white/60">{doctor.hospitalName}</Text>
+                <Text className="text-base text-white">{doctor.specialtyName}</Text>
+                <Text className="text-sm text-white">{doctor.hospitalName}</Text>
                 {doctor.videoConsultEnabled && (
                   <View className="flex-row items-center mt-2 gap-1">
                     <Ionicons name="videocam" size={16} color="#fff" />
@@ -119,15 +108,15 @@ export default function DoctorProfileScreen() {
                     {((doctor.rating || 0) / 10).toFixed(1)}
                   </Text>
                 </View>
-                <Text className="text-xs text-white/70 mt-1">{doctor.totalReviews} reviews</Text>
+                <Text className="text-sm text-white mt-1">{doctor.totalReviews} reviews</Text>
               </View>
               <View className="flex-1 bg-white/20 rounded-xl p-3 items-center">
                 <Text className="text-xl font-bold text-white">{doctor.experience || 0}+</Text>
-                <Text className="text-xs text-white/70 mt-1">Years Exp.</Text>
+                <Text className="text-sm text-white mt-1">Years Exp.</Text>
               </View>
               <View className="flex-1 bg-white/20 rounded-xl p-3 items-center">
                 <Text className="text-xl font-bold text-white">{doctor.totalPatients || 0}+</Text>
-                <Text className="text-xs text-white/70 mt-1">Patients</Text>
+                <Text className="text-sm text-white mt-1">Patients</Text>
               </View>
             </View>
           </View>
@@ -152,7 +141,7 @@ export default function DoctorProfileScreen() {
                   <View className="flex-1">
                     <Text className="text-sm font-semibold text-foreground">{edu.degree || edu}</Text>
                     {edu.institution && <Text className="text-sm text-muted">{edu.institution}</Text>}
-                    {edu.year && <Text className="text-xs text-muted">{edu.year}</Text>}
+                    {edu.year && <Text className="text-sm text-muted">{edu.year}</Text>}
                   </View>
                 </View>
               ))}
@@ -180,17 +169,17 @@ export default function DoctorProfileScreen() {
             {/* Date Selector */}
             <ScrollView horizontal showsHorizontalScrollIndicator={false} className="-mx-6 px-6 mb-4">
               {days.map((day) => (
-                <Pressable
+                <TouchableOpacity
                   key={day.full}
-                  className={`w-16 py-3 rounded-xl mr-3 items-center ${selectedDate === day.full ? "bg-primary" : "bg-surface border border-border"}`}
+                  className={`w-16 py-3 rounded-xl mr-3 items-center ${selectedDate === day.full ? "bg-primaryDark" : "bg-surface border border-border"}`}
                   onPress={() => {
                     setSelectedDate(day.full);
                     setSelectedTime(null);
                   }}
                 >
-                  <Text className={`text-xs ${selectedDate === day.full ? "text-white/70" : "text-muted"}`}>{day.day}</Text>
+                  <Text className={`text-sm ${selectedDate === day.full ? "text-white" : "text-muted"}`}>{day.day}</Text>
                   <Text className={`text-lg font-bold ${selectedDate === day.full ? "text-white" : "text-foreground"}`}>{day.date}</Text>
-                </Pressable>
+                </TouchableOpacity>
               ))}
             </ScrollView>
 
@@ -199,14 +188,16 @@ export default function DoctorProfileScreen() {
               <View className="py-8 items-center">
                 <ActivityIndicator size="small" color={colors.primary} />
               </View>
+            ) : slotsFailed ? (
+              <LoadFailed onRetry={() => retrySlots()} />
             ) : availableSlots && availableSlots.length > 0 ? (
               <View className="flex-row flex-wrap gap-2">
                 {availableSlots.map((slot) => (
-                  <Pressable
+                  <TouchableOpacity
                     key={slot}
-                    className={`px-4 py-2.5 rounded-xl ${
+                    className={`px-4 min-h-[44px] justify-center rounded-xl ${
                       selectedTime === slot 
-                        ? "bg-primary" 
+                        ? "bg-primaryDark" 
                         : "bg-surface border border-border"
                     }`}
                     onPress={() => setSelectedTime(slot)}
@@ -218,7 +209,7 @@ export default function DoctorProfileScreen() {
                     }`}>
                       {formatTime(slot)}
                     </Text>
-                  </Pressable>
+                  </TouchableOpacity>
                 ))}
               </View>
             ) : (
@@ -238,7 +229,7 @@ export default function DoctorProfileScreen() {
               </View>
               {doctor.videoConsultEnabled && doctor.videoConsultationFee && (
                 <View className="items-end">
-                  <Text className="text-xs text-muted">Video Consult</Text>
+                  <Text className="text-sm text-muted">Video Consult</Text>
                   <Text className="text-lg font-bold text-success">{doctor.videoConsultationFee} QAR</Text>
                 </View>
               )}
@@ -248,8 +239,8 @@ export default function DoctorProfileScreen() {
 
         {/* Fixed Bottom Button */}
         <View className="absolute bottom-0 left-0 right-0 bg-surface border-t border-border px-6 py-4 pb-8">
-          <Pressable
-            className={`py-4 rounded-xl items-center ${selectedTime ? "bg-primary" : "bg-muted"}`}
+          <TouchableOpacity
+            className={`py-4 rounded-xl items-center ${selectedTime ? "bg-primaryDark" : "bg-muted"}`}
             disabled={!selectedTime}
             onPress={() => router.push({ 
               pathname: "/book-appointment", 
@@ -259,12 +250,12 @@ export default function DoctorProfileScreen() {
                 time: selectedTime || "" 
               } 
             })}
-            style={({ pressed }) => [{ opacity: pressed && selectedTime ? 0.9 : 1, transform: [{ scale: pressed && selectedTime ? 0.98 : 1 }] }]}
+            activeOpacity={0.8}
           >
             <Text className="text-white text-lg font-semibold">
               {selectedTime ? "Book Appointment" : "Select a Time Slot"}
             </Text>
-          </Pressable>
+          </TouchableOpacity>
         </View>
       </ScreenContainer>
     </>

@@ -221,7 +221,7 @@ export default function NotificationsScreen() {
           <IconSymbol name="bell.fill" size={64} color={colors.muted} />
           <Text className="text-xl font-semibold text-foreground mt-4">No notifications</Text>
           <Text className="text-muted text-center mt-2">
-            You're all caught up! We'll notify you about appointments and updates.
+            You&apos;re all caught up. News about your visits will show here.
           </Text>
         </View>
       )}

@@ -1,4 +1,5 @@
-import { int, mysqlEnum, mysqlTable, text, timestamp, varchar, boolean, decimal, json } from "drizzle-orm/mysql-core";
+import { sql } from "drizzle-orm";
+import { int, mysqlEnum, mysqlTable, text, timestamp, varchar, boolean, index, uniqueIndex } from "drizzle-orm/mysql-core";
 
 /**
  * Core user table backing auth flow.
@@ -17,10 +18,73 @@ export const users = mysqlTable("users", {
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
   lastSignedIn: timestamp("lastSignedIn").defaultNow().notNull(),
-});
+  // Incremented when an operator resets the password, so earlier session tokens stop working.
+  sessionVersion: int("sessionVersion").default(0).notNull(),
+  // lower(trim(email)), or NULL when email is missing or blank. Lookups use this indexed column.
+  // CASE is used instead of NULLIF so the generated column is valid on TiDB.
+  emailKey: varchar("emailKey", { length: 320 }).generatedAlwaysAs(
+    sql`case when trim(\`email\`) = '' then null else lower(trim(\`email\`)) end`,
+    { mode: "virtual" },
+  ),
+}, (t) => [
+  index("users_emailKey_idx").on(t.emailKey),
+]);
 
 export type User = typeof users.$inferSelect;
 export type InsertUser = typeof users.$inferInsert;
+
+/**
+ * Email sign-in. Kept apart from `users` so a password hash can never travel with a user record.
+ * The email here is the sign-in name, lower-cased; `users.email` is only contact information.
+ */
+export const userCredentials = mysqlTable("userCredentials", {
+  id: int("id").autoincrement().primaryKey(),
+  userId: int("userId").notNull().unique(),
+  email: varchar("email", { length: 320 }).notNull().unique(),
+  passwordHash: varchar("passwordHash", { length: 255 }).notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
+/**
+ * One-time phone codes. Both the phone and the code are stored as keyed hashes.
+ */
+export const phoneCodes = mysqlTable("phoneCodes", {
+  id: int("id").autoincrement().primaryKey(),
+  phoneHash: varchar("phoneHash", { length: 64 }).notNull(),
+  codeHash: varchar("codeHash", { length: 64 }).notNull(),
+  attempts: int("attempts").default(0).notNull(),
+  expiresAt: timestamp("expiresAt").notNull(),
+  usedAt: timestamp("usedAt"),
+}, (t) => [index("phoneCodes_phoneHash_idx").on(t.phoneHash)]);
+
+/**
+ * Counts sign-in activity for rate limits. Keys are keyed hashes of a phone, email or IP address.
+ */
+export const rateEvents = mysqlTable("rateEvents", {
+  id: int("id").autoincrement().primaryKey(),
+  keyHash: varchar("keyHash", { length: 64 }).notNull(),
+  createdAt: timestamp("createdAt").notNull(),
+}, (t) => [index("rateEvents_key_idx").on(t.keyHash, t.createdAt)]);
+
+/**
+ * One row per phone being signed in. The key is a keyed hash, like phoneCodes.
+ * The primary key is locked FOR UPDATE until the sign-in transaction commits.
+ */
+export const phoneSignInLocks = mysqlTable("phoneSignInLocks", {
+  phoneHash: varchar("phoneHash", { length: 64 }).primaryKey(),
+});
+
+/**
+ * Records an operator password reset. Never stores the password or its hash.
+ */
+export const passwordResetAudits = mysqlTable("passwordResetAudits", {
+  id: int("id").autoincrement().primaryKey(),
+  actorUserId: int("actorUserId"),
+  actorKind: varchar("actorKind", { length: 32 }).notNull(),
+  targetUserId: int("targetUserId").notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+});
 
 /**
  * Medical specialties table
@@ -128,9 +192,12 @@ export const appointments = mysqlTable("appointments", {
   videoCallUrl: text("videoCallUrl"),
   paymentStatus: mysqlEnum("paymentStatus", ["pending", "paid", "refunded", "failed"]).default("pending").notNull(),
   paymentId: varchar("paymentId", { length: 100 }),
+  // 1 while the booking holds its slot, NULL once cancelled. Unique indexes ignore NULLs, so the
+  // index below allows one live booking per slot and any number of cancelled ones.
+  holdsSlot: int("holdsSlot").generatedAlwaysAs(sql`(case when \`status\` = 'cancelled' then null else 1 end)`, { mode: "virtual" }),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
-});
+}, (t) => [uniqueIndex("appointments_one_per_slot").on(t.doctorId, t.appointmentDate, t.startTime, t.holdsSlot)]);
 
 export type Appointment = typeof appointments.$inferSelect;
 export type InsertAppointment = typeof appointments.$inferInsert;

@@ -1,247 +1,196 @@
 import { useState } from "react";
-import { ScrollView, Text, View, Pressable, Alert, Platform, ActivityIndicator } from "react-native";
+import { ActivityIndicator, ScrollView, Text, TouchableOpacity, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import { useRouter, useLocalSearchParams, Stack } from "expo-router";
+import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { ScreenContainer } from "@/components/screen-container";
 import { useColors } from "@/hooks/use-colors";
 import { trpc } from "@/lib/trpc";
+import { formatDay, formatTime } from "@/shared/clinic-time";
+import { CURRENCY, priceVisit } from "@/shared/pricing";
+
+function Row({ label, value, strong }: { label: string; value: string; strong?: boolean }) {
+  return (
+    <View className="flex-row justify-between py-1.5">
+      <Text className={strong ? "text-lg font-bold text-foreground" : "text-base text-muted"}>{label}</Text>
+      <Text className={strong ? "text-lg font-bold text-foreground" : "text-base font-medium text-foreground"}>{value}</Text>
+    </View>
+  );
+}
+
+function MainButton({ title, onPress, loading }: { title: string; onPress: () => void; loading?: boolean }) {
+  return (
+    <TouchableOpacity
+      accessibilityRole="button"
+      accessibilityLabel={title}
+      className="bg-primaryDark py-4 rounded-xl items-center justify-center"
+      style={{ minHeight: 56 }}
+      disabled={loading}
+      onPress={onPress}
+    >
+      {loading ? <ActivityIndicator color="#fff" /> : <Text className="text-white text-lg font-semibold">{title}</Text>}
+    </TouchableOpacity>
+  );
+}
 
 export default function BookAppointmentScreen() {
   const colors = useColors();
   const router = useRouter();
-  const params = useLocalSearchParams<{ doctorId: string; id?: string; date?: string; time?: string }>();
-  const doctorId = parseInt(params.doctorId || params.id || "0");
+  const utils = trpc.useUtils();
+  const params = useLocalSearchParams<{ doctorId?: string; date?: string; time?: string }>();
+  const doctorId = Number.parseInt(params.doctorId ?? "", 10) || 0;
   const [consultationType, setConsultationType] = useState<"clinic" | "video">("clinic");
-  const [isBooking, setIsBooking] = useState(false);
 
-  // Fetch doctor data from API
   const { data: doctor, isLoading } = trpc.doctors.getById.useQuery({ id: doctorId });
-
-  // Book appointment mutation
-  const bookMutation = trpc.appointments.book.useMutation({
-    onSuccess: (data) => {
-      setIsBooking(false);
-      if (Platform.OS === "web") {
-        alert("Appointment booked successfully! You will receive a confirmation email shortly.");
-        router.push("/");
-      } else {
-        Alert.alert(
-          "Booking Confirmed!",
-          "Your appointment has been booked successfully. You will receive a confirmation email shortly.",
-          [{ text: "OK", onPress: () => router.push("/") }]
-        );
-      }
-    },
+  const session = trpc.authCore.me.useQuery();
+  const booking = trpc.appointments.book.useMutation({
+    // Refresh the open times either way: ours is now taken, or someone else has just taken it.
+    onSettled: () => utils.doctors.getAvailableSlots.invalidate({ doctorId }),
+    onSuccess: () => utils.appointments.invalidate(),
     onError: (error) => {
-      setIsBooking(false);
-      if (Platform.OS === "web") {
-        alert(`Booking failed: ${error.message}`);
-      } else {
-        Alert.alert("Booking Failed", error.message);
-      }
+      if (error.data?.code === "UNAUTHORIZED") signIn();
     },
   });
 
-  const formatDate = (dateStr: string) => {
-    const date = new Date(dateStr);
-    return date.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" });
-  };
+  const when = params.date && params.time ? `${formatDay(params.date)}, ${formatTime(params.time)}` : "";
+  const signIn = () => router.push({ pathname: "/login", params: { back: "1" } });
+  const chooseTime = () => router.replace({ pathname: "/doctor-profile", params: { id: String(doctorId) } });
 
-  const formatTime = (time: string) => {
-    if (!time) return "Not selected";
-    const [hours, mins] = time.split(":").map(Number);
-    const period = hours >= 12 ? "PM" : "AM";
-    const displayHours = hours % 12 || 12;
-    return `${displayHours}:${mins.toString().padStart(2, "0")} ${period}`;
-  };
+  const header = (
+    <Stack.Screen
+      options={{ headerShown: true, title: "Book Appointment", headerTintColor: "#fff", headerStyle: { backgroundColor: colors.primaryDark } }}
+    />
+  );
 
-  const handleBooking = async () => {
-    if (!params.date || !params.time) {
-      Alert.alert("Error", "Please select a date and time");
-      return;
-    }
-
-    // Navigate to payment screen
-    router.push({
-      pathname: "/payment",
-      params: {
-        appointmentId: "0", // Will be created after payment
-        amount: total.toString(),
-        doctorName: doctor?.name || "Doctor",
-        date: params.date ? formatDate(params.date) : "",
-        time: formatTime(params.time || ""),
-        doctorId: doctorId.toString(),
-        consultationType,
-      },
-    });
-  };
-
-  if (isLoading) {
+  if (isLoading || !doctor) {
     return (
       <>
-        <Stack.Screen options={{ headerShown: true, title: "Book Appointment", headerTintColor: "#fff", headerStyle: { backgroundColor: colors.primary } }} />
-        <ScreenContainer edges={["left", "right"]}>
-          <View className="flex-1 items-center justify-center">
-            <ActivityIndicator size="large" color={colors.primary} />
-          </View>
-        </ScreenContainer>
-      </>
-    );
-  }
-
-  if (!doctor) {
-    return (
-      <>
-        <Stack.Screen options={{ headerShown: true, title: "Book Appointment", headerTintColor: "#fff", headerStyle: { backgroundColor: colors.primary } }} />
-        <ScreenContainer edges={["left", "right"]}>
+        {header}
+        <ScreenContainer edges={["left", "right", "bottom"]}>
           <View className="flex-1 items-center justify-center px-6">
-            <Ionicons name="alert-circle" size={60} color={colors.muted} />
-            <Text className="text-lg font-semibold text-foreground mt-4">Doctor not found</Text>
-            <Pressable
-              className="mt-4 bg-primary px-6 py-2 rounded-full"
-              onPress={() => router.back()}
-            >
-              <Text className="text-white font-medium">Go Back</Text>
-            </Pressable>
+            {isLoading ? (
+              <ActivityIndicator size="large" color={colors.primary} />
+            ) : (
+              <>
+                <Text className="text-lg font-semibold text-foreground mb-4">We couldn&apos;t find this doctor</Text>
+                <MainButton title="Find a doctor" onPress={() => router.replace("/doctor-search")} />
+              </>
+            )}
           </View>
         </ScreenContainer>
       </>
     );
   }
 
-  const consultationFee = consultationType === "video" && doctor.videoConsultationFee
-    ? Number(doctor.videoConsultationFee)
-    : Number(doctor.consultationFee);
-  const serviceFee = 25;
-  const vat = Math.round((consultationFee + serviceFee) * 0.05);
-  const total = consultationFee + serviceFee + vat;
+  if (booking.data) {
+    const booked = booking.data;
+    return (
+      <>
+        {header}
+        <ScreenContainer edges={["left", "right", "bottom"]}>
+          <ScrollView contentContainerStyle={{ padding: 20, gap: 20 }}>
+            <View className="items-center pt-6">
+              <Ionicons name="checkmark-circle" size={72} color={colors.primary} />
+              <Text accessibilityRole="header" className="text-2xl font-bold text-foreground mt-3">Your visit is booked</Text>
+            </View>
+            <View className="bg-surface rounded-2xl p-5 border border-border">
+              <Row label="Doctor" value={doctor.name} />
+              <Row label="When" value={`${formatDay(booked.date)}, ${formatTime(booked.startTime)}`} />
+              <Row label="Where" value={consultationType === "video" ? "Video call" : (doctor.hospitalName ?? "")} />
+              <Row label="Booking number" value={String(booked.id)} />
+            </View>
+            <Text className="text-base text-foreground">
+              Pay {booked.currency} {booked.totalAmount} at the clinic. Nothing has been charged.
+            </Text>
+            <MainButton title="Done" onPress={() => router.replace("/(tabs)")} />
+          </ScrollView>
+        </ScreenContainer>
+      </>
+    );
+  }
+
+  const price = priceVisit(doctor, consultationType);
+  const types = [
+    { id: "clinic" as const, title: "Clinic visit", icon: "business" as const },
+    ...(doctor.videoConsultEnabled ? [{ id: "video" as const, title: "Video call", icon: "videocam" as const }] : []),
+  ];
+  const failed = booking.error && booking.error.data?.code !== "UNAUTHORIZED" ? booking.error : null;
 
   return (
     <>
-      <Stack.Screen options={{ headerShown: true, title: "Book Appointment", headerTintColor: "#fff", headerStyle: { backgroundColor: colors.primary } }} />
-      <ScreenContainer edges={["left", "right"]}>
-        <ScrollView showsVerticalScrollIndicator={false} className="flex-1">
-          {/* Doctor Summary Card */}
-          <View className="mx-4 mt-4 bg-surface rounded-2xl p-4 shadow-sm" style={{ shadowColor: "#000", shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.1, shadowRadius: 4, elevation: 3 }}>
+      {header}
+      <ScreenContainer edges={["left", "right", "bottom"]}>
+        <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ padding: 16, gap: 16 }}>
+          <View className="bg-surface rounded-2xl p-4 border border-border">
+            <Text className="text-lg font-bold text-foreground">{doctor.name}</Text>
+            <Text className="text-base text-foreground">{doctor.specialtyName}</Text>
+            <Text className="text-base text-muted">{doctor.hospitalName}</Text>
+          </View>
+
+          <View className="bg-surface rounded-2xl p-4 border border-border">
             <View className="flex-row items-center">
-              <View className="w-16 h-16 rounded-full bg-background items-center justify-center">
-                <Text className="text-primary text-lg font-bold">
-                  {doctor.name.split(" ").slice(1, 3).map(n => n[0]).join("")}
-                </Text>
-              </View>
-              <View className="flex-1 ml-3">
-                <Text className="text-lg font-bold text-foreground">{doctor.name}</Text>
-                <Text className="text-sm text-primary">{doctor.specialtyName}</Text>
-                <Text className="text-xs text-muted">{doctor.hospitalName}</Text>
-              </View>
+              <Ionicons name="calendar" size={22} color={colors.primary} />
+              <Text className="flex-1 ml-3 text-lg font-semibold text-foreground">{when || "No time chosen yet"}</Text>
+              <TouchableOpacity accessibilityRole="button" className="px-3 justify-center" style={{ minHeight: 44 }} onPress={chooseTime}>
+                <Text className="text-base text-foreground underline">{when ? "Change" : "Choose"}</Text>
+              </TouchableOpacity>
             </View>
           </View>
 
-          {/* Appointment Details */}
-          <View className="mx-4 mt-4 bg-surface rounded-2xl p-4 shadow-sm" style={{ shadowColor: "#000", shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.1, shadowRadius: 4, elevation: 3 }}>
-            <Text className="text-lg font-bold text-foreground mb-4">Appointment Details</Text>
-            
-            <View className="flex-row items-center mb-4">
-              <View className="w-10 h-10 rounded-full bg-primary/10 items-center justify-center">
-                <Ionicons name="calendar" size={20} color={colors.primary} />
-              </View>
-              <View className="ml-3">
-                <Text className="text-xs text-muted">Date</Text>
-                <Text className="text-base font-semibold text-foreground">{params.date ? formatDate(params.date) : "Not selected"}</Text>
-              </View>
-            </View>
-
-            <View className="flex-row items-center">
-              <View className="w-10 h-10 rounded-full bg-primary/10 items-center justify-center">
-                <Ionicons name="time" size={20} color={colors.primary} />
-              </View>
-              <View className="ml-3">
-                <Text className="text-xs text-muted">Time</Text>
-                <Text className="text-base font-semibold text-foreground">{formatTime(params.time || "")}</Text>
-              </View>
-            </View>
-          </View>
-
-          {/* Consultation Type */}
-          <View className="mx-4 mt-4 bg-surface rounded-2xl p-4 shadow-sm" style={{ shadowColor: "#000", shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.1, shadowRadius: 4, elevation: 3 }}>
-            <Text className="text-lg font-bold text-foreground mb-4">Consultation Type</Text>
-            
+          {types.length > 1 && (
             <View className="flex-row gap-3">
-              <Pressable
-                className={`flex-1 flex-row items-center justify-center py-4 rounded-xl border-2 ${consultationType === "clinic" ? "border-primary bg-primary/10" : "border-border bg-background"}`}
-                onPress={() => setConsultationType("clinic")}
-              >
-                <Ionicons name="business" size={24} color={consultationType === "clinic" ? colors.primary : colors.muted} />
-                <Text className={`ml-2 font-semibold ${consultationType === "clinic" ? "text-primary" : "text-muted"}`}>Clinic Visit</Text>
-              </Pressable>
-              
-              {doctor.videoConsultEnabled && (
-                <Pressable
-                  className={`flex-1 flex-row items-center justify-center py-4 rounded-xl border-2 ${consultationType === "video" ? "border-primary bg-primary/10" : "border-border bg-background"}`}
-                  onPress={() => setConsultationType("video")}
-                >
-                  <Ionicons name="videocam" size={24} color={consultationType === "video" ? colors.primary : colors.muted} />
-                  <Text className={`ml-2 font-semibold ${consultationType === "video" ? "text-primary" : "text-muted"}`}>Video Call</Text>
-                </Pressable>
+              {types.map(({ id, title, icon }) => {
+                const selected = consultationType === id;
+                return (
+                  <TouchableOpacity
+                    key={id}
+                    accessibilityRole="radio"
+                    accessibilityState={{ selected }}
+                    className={`flex-1 flex-row items-center justify-center py-4 rounded-xl border-2 bg-surface ${selected ? "border-primary" : "border-border"}`}
+                    onPress={() => setConsultationType(id)}
+                  >
+                    <Ionicons name={icon} size={22} color={selected ? colors.primary : colors.muted} />
+                    <Text className={`ml-2 text-base text-foreground ${selected ? "font-bold" : ""}`}>{title}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          )}
+
+          <View className="bg-surface rounded-2xl p-4 border border-border">
+            <Row label="Consultation fee" value={`${CURRENCY} ${price.consultationFee}`} />
+            <Row label="Service fee" value={`${CURRENCY} ${price.serviceFee}`} />
+            <View className="border-t border-border mt-2 pt-2">
+              <Row label="Total" value={`${CURRENCY} ${price.totalAmount}`} strong />
+            </View>
+            <Text className="text-base text-muted mt-1">You pay at the clinic, not now.</Text>
+          </View>
+
+          {failed && (
+            <View accessibilityRole="alert" className="border border-error rounded-xl p-4">
+              <Text className="text-base text-foreground">
+                {failed.data ? failed.message : "We couldn't reach the server. Nothing was booked. Check your connection and try again."}
+              </Text>
+              {failed.data?.code === "CONFLICT" && (
+                <TouchableOpacity accessibilityRole="button" className="justify-center" style={{ minHeight: 44 }} onPress={chooseTime}>
+                  <Text className="text-base text-foreground underline">Choose another time</Text>
+                </TouchableOpacity>
               )}
             </View>
-          </View>
-
-          {/* Payment Summary */}
-          <View className="mx-4 mt-4 bg-surface rounded-2xl p-4 shadow-sm" style={{ shadowColor: "#000", shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.1, shadowRadius: 4, elevation: 3 }}>
-            <Text className="text-lg font-bold text-foreground mb-4">Payment Summary</Text>
-            
-            <View className="flex-row justify-between mb-2">
-              <Text className="text-sm text-muted">Consultation Fee</Text>
-              <Text className="text-sm font-semibold text-foreground">{consultationFee} QAR</Text>
-            </View>
-            <View className="flex-row justify-between mb-2">
-              <Text className="text-sm text-muted">Service Fee</Text>
-              <Text className="text-sm font-semibold text-foreground">{serviceFee} QAR</Text>
-            </View>
-            <View className="flex-row justify-between mb-2">
-              <Text className="text-sm text-muted">VAT (5%)</Text>
-              <Text className="text-sm font-semibold text-foreground">{vat} QAR</Text>
-            </View>
-            
-            <View className="border-t border-border mt-3 pt-3 flex-row justify-between">
-              <Text className="text-base font-bold text-foreground">Total</Text>
-              <Text className="text-xl font-bold text-primary">{total} QAR</Text>
-            </View>
-          </View>
-
-          {/* Terms */}
-          <View className="mx-4 mt-4 mb-32">
-            <View className="flex-row items-start">
-              <Ionicons name="information-circle" size={20} color={colors.muted} />
-              <Text className="flex-1 ml-2 text-xs text-muted leading-5">
-                By confirming this booking, you agree to our Terms of Service and Cancellation Policy. 
-                Free cancellation is available up to 24 hours before the appointment.
-              </Text>
-            </View>
-          </View>
+          )}
         </ScrollView>
 
-        {/* Fixed Bottom Button */}
-        <View className="absolute bottom-0 left-0 right-0 bg-surface border-t border-border px-4 py-4 pb-8">
-          <Pressable
-            className={`py-4 rounded-xl items-center flex-row justify-center ${isBooking ? "bg-muted" : "bg-primary"}`}
-            disabled={isBooking}
-            onPress={handleBooking}
-            style={({ pressed }) => [{ opacity: pressed && !isBooking ? 0.9 : 1, transform: [{ scale: pressed && !isBooking ? 0.98 : 1 }] }]}
-          >
-            {isBooking ? (
-              <>
-                <ActivityIndicator size="small" color="#fff" />
-                <Text className="text-white text-lg font-semibold ml-2">Processing...</Text>
-              </>
-            ) : (
-              <>
-                <Ionicons name="checkmark-circle" size={20} color="#fff" />
-                <Text className="text-white text-lg font-semibold ml-2">Confirm Booking</Text>
-              </>
-            )}
-          </Pressable>
+        <View className="bg-surface border-t border-border px-4 pt-4 pb-6">
+          {!when ? (
+            <MainButton title="Choose a time" onPress={chooseTime} />
+          ) : session.data === null ? (
+            <MainButton title="Sign in to book" onPress={signIn} />
+          ) : (
+            <MainButton
+              title="Confirm booking"
+              loading={booking.isPending || session.isLoading}
+              onPress={() => booking.mutate({ doctorId, date: params.date!, startTime: params.time!, consultationType })}
+            />
+          )}
         </View>
       </ScreenContainer>
     </>

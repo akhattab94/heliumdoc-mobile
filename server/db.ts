@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import { InsertUser, users } from "../drizzle/schema";
 import { ENV } from "./_core/env";
+import { safeError } from "./lib/errors";
 
 let _db: ReturnType<typeof drizzle> | null = null;
 
@@ -11,7 +12,7 @@ export async function getDb() {
     try {
       _db = drizzle(process.env.DATABASE_URL);
     } catch (error) {
-      console.warn("[Database] Failed to connect:", error);
+      console.warn("[Database] Failed to connect:", safeError(error));
       _db = null;
     }
   }
@@ -42,8 +43,9 @@ export async function upsertUser(user: InsertUser): Promise<void> {
       const value = user[field];
       if (value === undefined) return;
       const normalized = value ?? null;
-      values[field] = normalized;
-      updateSet[field] = normalized;
+      const stored = field === "email" && typeof normalized === "string" ? normalized.trim().toLowerCase() : normalized;
+      values[field] = stored;
+      updateSet[field] = stored;
     };
 
     textFields.forEach(assignNullable);
@@ -72,7 +74,7 @@ export async function upsertUser(user: InsertUser): Promise<void> {
       set: updateSet,
     });
   } catch (error) {
-    console.error("[Database] Failed to upsert user:", error);
+    console.error("[Database] Failed to upsert user:", safeError(error));
     throw error;
   }
 }

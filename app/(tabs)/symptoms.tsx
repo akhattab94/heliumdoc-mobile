@@ -1,13 +1,12 @@
 import { useState } from "react";
-import { ScrollView, Text, View, Pressable, TextInput, Dimensions } from "react-native";
+import { ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
 import { ScreenContainer } from "@/components/screen-container";
 import { useColors } from "@/hooks/use-colors";
 
-const { width } = Dimensions.get("window");
 
-// Body region data with icons, colors, and TOP 5 common symptoms each
+// Common symptoms by body region. The server matches these names to the live service's own ids.
 const bodyRegions = [
   { 
     id: "head", 
@@ -15,11 +14,11 @@ const bodyRegions = [
     icon: "🧠", 
     color: "#6366F1",
     symptoms: [
-      { id: "s_21", name: "Headache" },
-      { id: "s_156", name: "Dizziness" },
-      { id: "s_88", name: "Sore throat" },
-      { id: "s_13", name: "Neck pain" },
-      { id: "s_107", name: "Earache" },
+      "Headache",
+      "Dizziness",
+      "Sore throat",
+      "Neck pain",
+      "Earache",
     ]
   },
   { 
@@ -28,11 +27,11 @@ const bodyRegions = [
     icon: "💗", 
     color: "#EC4899",
     symptoms: [
-      { id: "s_50", name: "Chest pain" },
-      { id: "s_102", name: "Heart palpitations" },
-      { id: "s_87", name: "Chest tightness" },
-      { id: "s_284", name: "Rapid heartbeat" },
-      { id: "s_180", name: "Chest pressure" },
+      "Chest pain",
+      "Heart palpitations",
+      "Chest tightness",
+      "Rapid heartbeat",
+      "Chest pressure",
     ]
   },
   { 
@@ -41,11 +40,11 @@ const bodyRegions = [
     icon: "🫁", 
     color: "#F59E0B",
     symptoms: [
-      { id: "s_10", name: "Abdominal pain" },
-      { id: "s_8", name: "Nausea" },
-      { id: "s_64", name: "Vomiting" },
-      { id: "s_5", name: "Diarrhea" },
-      { id: "s_9", name: "Bloating" },
+      "Abdominal pain",
+      "Nausea",
+      "Vomiting",
+      "Diarrhea",
+      "Bloating",
     ]
   },
   { 
@@ -54,11 +53,11 @@ const bodyRegions = [
     icon: "🌬️", 
     color: "#10B981",
     symptoms: [
-      { id: "s_30", name: "Cough" },
-      { id: "s_25", name: "Shortness of breath" },
-      { id: "s_110", name: "Runny nose" },
-      { id: "s_17", name: "Wheezing" },
-      { id: "s_85", name: "Sneezing" },
+      "Cough",
+      "Shortness of breath",
+      "Runny nose",
+      "Wheezing",
+      "Sneezing",
     ]
   },
   { 
@@ -67,11 +66,11 @@ const bodyRegions = [
     icon: "💪", 
     color: "#8B5CF6",
     symptoms: [
-      { id: "s_44", name: "Back pain" },
-      { id: "s_33", name: "Joint pain" },
-      { id: "s_157", name: "Muscle aches" },
-      { id: "s_195", name: "Leg pain" },
-      { id: "s_232", name: "Arm pain" },
+      "Back pain",
+      "Joint pain",
+      "Muscle aches",
+      "Leg pain",
+      "Arm pain",
     ]
   },
   { 
@@ -80,11 +79,11 @@ const bodyRegions = [
     icon: "🖐️", 
     color: "#F97316",
     symptoms: [
-      { id: "s_22", name: "Skin rash" },
-      { id: "s_43", name: "Itching" },
-      { id: "s_220", name: "Skin redness" },
-      { id: "s_251", name: "Swelling" },
-      { id: "s_272", name: "Bruising" },
+      "Skin rash",
+      "Itching",
+      "Skin redness",
+      "Swelling",
+      "Bruising",
     ]
   },
   { 
@@ -93,11 +92,11 @@ const bodyRegions = [
     icon: "🧘", 
     color: "#06B6D4",
     symptoms: [
-      { id: "s_146", name: "Anxiety" },
-      { id: "s_286", name: "Depressed mood" },
-      { id: "s_1", name: "Fatigue" },
-      { id: "s_163", name: "Sleep problems" },
-      { id: "s_288", name: "Stress" },
+      "Anxiety",
+      "Depressed mood",
+      "Fatigue",
+      "Sleep problems",
+      "Stress",
     ]
   },
   { 
@@ -106,11 +105,11 @@ const bodyRegions = [
     icon: "🩺", 
     color: "#14B8A6",
     symptoms: [
-      { id: "s_98", name: "Fever" },
-      { id: "s_7", name: "Chills" },
-      { id: "s_1", name: "Fatigue" },
-      { id: "s_206", name: "Loss of appetite" },
-      { id: "s_305", name: "Weight loss" },
+      "Fever",
+      "Chills",
+      "Fatigue",
+      "Loss of appetite",
+      "Weight loss",
     ]
   },
 ];
@@ -119,33 +118,23 @@ export default function SymptomsScreen() {
   const colors = useColors();
   const router = useRouter();
   const [selectedRegion, setSelectedRegion] = useState<string | null>(null);
-  const [selectedSymptoms, setSelectedSymptoms] = useState<{ id: string; name: string }[]>([]);
+  const [selectedSymptoms, setSelectedSymptoms] = useState<string[]>([]);
   const [age, setAge] = useState("");
   const [gender, setGender] = useState<"male" | "female" | null>(null);
   const [showPatientInfo, setShowPatientInfo] = useState(false);
 
-  const toggleSymptom = (symptom: { id: string; name: string }) => {
+  const toggleSymptom = (symptom: string) => {
     setSelectedSymptoms((prev) =>
-      prev.some((s) => s.id === symptom.id)
-        ? prev.filter((s) => s.id !== symptom.id)
-        : [...prev, symptom]
+      prev.includes(symptom) ? prev.filter((s) => s !== symptom) : [...prev, symptom]
     );
   };
 
-  const canAnalyze = selectedSymptoms.length > 0 && age && gender;
+  const canAnalyze = selectedSymptoms.length > 0 && /^\d{1,3}$/.test(age) && Number(age) <= 120 && gender;
 
   const handleAnalyze = () => {
-    const symptomIds = selectedSymptoms.map((s) => s.id).join(",");
-    const symptomNames = selectedSymptoms.map((s) => s.name).join(",");
-    
     router.push({
       pathname: "/symptom-analysis",
-      params: { 
-        symptomIds,
-        symptoms: symptomNames, 
-        age, 
-        gender 
-      },
+      params: { symptoms: selectedSymptoms.join(","), age, gender },
     });
   };
 
@@ -169,7 +158,7 @@ export default function SymptomsScreen() {
         >
           <View className="flex-row items-center justify-between mb-4">
             <View>
-              <Text className="text-white/70 text-sm font-medium">AI-Powered</Text>
+              <Text className="text-white text-sm font-medium">Not sure who to see?</Text>
               <Text className="text-white text-2xl font-bold">Symptom Checker</Text>
             </View>
             <View className="bg-white/20 p-3 rounded-2xl">
@@ -177,16 +166,16 @@ export default function SymptomsScreen() {
             </View>
           </View>
           
-          <Text className="text-white/80 text-sm mb-2">
+          <Text className="text-white text-sm mb-2">
             Select a body region, then pick your symptoms. Quick and easy.
           </Text>
         </View>
 
         {/* Quick Start - Chat Mode */}
-        <Pressable
+        <TouchableOpacity
           className="mx-4 mt-4 overflow-hidden"
           onPress={() => router.push("/symptom-checker-chat" as any)}
-          style={({ pressed }) => [{ opacity: pressed ? 0.9 : 1, transform: [{ scale: pressed ? 0.98 : 1 }] }]}
+            activeOpacity={0.8}
         >
           <View 
             className="flex-row items-center p-4 rounded-2xl"
@@ -199,14 +188,14 @@ export default function SymptomsScreen() {
               <Ionicons name="chatbubbles" size={26} color="white" />
             </View>
             <View className="flex-1">
-              <Text className="text-foreground font-bold text-base">Prefer to Chat?</Text>
-              <Text className="text-muted text-sm mt-0.5">Describe symptoms in your own words</Text>
+              <Text className="text-foreground font-bold text-base">Prefer step by step?</Text>
+              <Text className="text-muted text-sm mt-0.5">Pick your symptoms one question at a time</Text>
             </View>
             <View className="bg-primary/20 p-2 rounded-xl">
               <Ionicons name="chevron-forward" size={20} color={colors.primary} />
             </View>
           </View>
-        </Pressable>
+        </TouchableOpacity>
 
         {/* Selected Symptoms Pills */}
         {selectedSymptoms.length > 0 && (
@@ -215,25 +204,25 @@ export default function SymptomsScreen() {
               <Text className="text-foreground font-bold text-base">
                 Your Symptoms
               </Text>
-              <Pressable 
+              <TouchableOpacity 
                 onPress={() => setSelectedSymptoms([])}
-                style={({ pressed }) => [{ opacity: pressed ? 0.7 : 1 }]}
+            activeOpacity={0.8}
               >
                 <Text className="text-primary text-sm font-medium">Clear all</Text>
-              </Pressable>
+              </TouchableOpacity>
             </View>
             <ScrollView horizontal showsHorizontalScrollIndicator={false}>
               <View className="flex-row gap-2">
                 {selectedSymptoms.map((symptom) => (
-                  <Pressable
-                    key={symptom.id}
-                    className="flex-row items-center bg-primary px-4 py-2.5 rounded-full"
+                  <TouchableOpacity
+                    key={symptom}
+                    className="flex-row items-center bg-primaryDark px-4 py-2.5 rounded-full"
                     onPress={() => toggleSymptom(symptom)}
-                    style={({ pressed }) => [{ opacity: pressed ? 0.8 : 1 }]}
+            activeOpacity={0.8}
                   >
-                    <Text className="text-white font-medium text-sm mr-2">{symptom.name}</Text>
+                    <Text className="text-white font-medium text-sm mr-2">{symptom}</Text>
                     <Ionicons name="close" size={16} color="white" />
-                  </Pressable>
+                  </TouchableOpacity>
                 ))}
               </View>
             </ScrollView>
@@ -247,10 +236,9 @@ export default function SymptomsScreen() {
           
           <View className="flex-row flex-wrap justify-between">
             {bodyRegions.map((region) => (
-              <Pressable
+              <TouchableOpacity
                 key={region.id}
-                className="mb-3"
-                style={{ width: (width - 48) / 2 }}
+                className="mb-3 w-[48%]"
                 onPress={() => handleRegionSelect(region.id)}
               >
                 <View 
@@ -274,7 +262,7 @@ export default function SymptomsScreen() {
                     </View>
                   )}
                 </View>
-              </Pressable>
+              </TouchableOpacity>
             ))}
           </View>
         </View>
@@ -287,12 +275,12 @@ export default function SymptomsScreen() {
             
             <View className="gap-2">
               {selectedRegionData.symptoms.map((symptom) => {
-                const isSelected = selectedSymptoms.some((s) => s.id === symptom.id);
+                const isSelected = selectedSymptoms.includes(symptom);
                 return (
-                  <Pressable
-                    key={symptom.id}
+                  <TouchableOpacity
+                    key={symptom}
                     onPress={() => toggleSymptom(symptom)}
-                    style={({ pressed }) => [{ opacity: pressed ? 0.8 : 1 }]}
+            activeOpacity={0.8}
                   >
                     <View 
                       className={`p-4 rounded-2xl flex-row items-center justify-between ${
@@ -318,39 +306,39 @@ export default function SymptomsScreen() {
                         <Text 
                           className={`text-base font-medium ${isSelected ? "text-white" : "text-foreground"}`}
                         >
-                          {symptom.name}
+                          {symptom}
                         </Text>
                       </View>
                       {isSelected && (
                         <Ionicons name="checkmark-circle" size={24} color="white" />
                       )}
                     </View>
-                  </Pressable>
+                  </TouchableOpacity>
                 );
               })}
             </View>
 
             {/* "Something else?" option */}
-            <Pressable
+            <TouchableOpacity
               className="mt-3"
               onPress={() => router.push("/symptom-checker-chat" as any)}
-              style={({ pressed }) => [{ opacity: pressed ? 0.8 : 1 }]}
+            activeOpacity={0.8}
             >
               <View 
                 className="p-4 rounded-2xl flex-row items-center justify-center border border-dashed"
                 style={{ borderColor: colors.primary }}
               >
                 <Ionicons name="chatbubble-ellipses-outline" size={20} color={colors.primary} />
-                <Text className="text-primary font-medium ml-2">Something else? Describe it to AI</Text>
+                <Text className="text-primary font-medium ml-2">Something else? See more symptoms</Text>
               </View>
-            </Pressable>
+            </TouchableOpacity>
           </View>
         )}
 
         {/* Patient Information Card */}
         {selectedSymptoms.length > 0 && (
           <View className="px-4 pt-6">
-            <Pressable 
+            <TouchableOpacity 
               className="flex-row items-center justify-between mb-3"
               onPress={() => setShowPatientInfo(!showPatientInfo)}
             >
@@ -367,7 +355,7 @@ export default function SymptomsScreen() {
                 size={20} 
                 color={colors.muted} 
               />
-            </Pressable>
+            </TouchableOpacity>
             
             {(showPatientInfo || (!age || !gender)) && (
               <View className="bg-surface rounded-2xl p-4 border border-border">
@@ -392,10 +380,10 @@ export default function SymptomsScreen() {
                 <View>
                   <Text className="text-foreground font-medium mb-2">Gender</Text>
                   <View className="flex-row gap-3">
-                    <Pressable 
+                    <TouchableOpacity 
                       className="flex-1"
                       onPress={() => setGender("male")}
-                      style={({ pressed }) => [{ opacity: pressed ? 0.8 : 1 }]}
+            activeOpacity={0.8}
                     >
                       <View 
                         className={`p-4 rounded-xl flex-row items-center justify-center ${
@@ -416,11 +404,11 @@ export default function SymptomsScreen() {
                           Male
                         </Text>
                       </View>
-                    </Pressable>
-                    <Pressable 
+                    </TouchableOpacity>
+                    <TouchableOpacity 
                       className="flex-1"
                       onPress={() => setGender("female")}
-                      style={({ pressed }) => [{ opacity: pressed ? 0.8 : 1 }]}
+            activeOpacity={0.8}
                     >
                       <View 
                         className={`p-4 rounded-xl flex-row items-center justify-center ${
@@ -441,7 +429,7 @@ export default function SymptomsScreen() {
                           Female
                         </Text>
                       </View>
-                    </Pressable>
+                    </TouchableOpacity>
                   </View>
                 </View>
               </View>
@@ -452,24 +440,20 @@ export default function SymptomsScreen() {
         {/* Analyze Button */}
         {selectedSymptoms.length > 0 && (
           <View className="px-4 pt-6 pb-8">
-            <Pressable
+            <TouchableOpacity
               onPress={handleAnalyze}
               disabled={!canAnalyze}
-              style={({ pressed }) => [{ 
-                opacity: !canAnalyze ? 0.5 : pressed ? 0.9 : 1,
-                transform: [{ scale: pressed && canAnalyze ? 0.98 : 1 }]
-              }]}
+              accessibilityRole="button"
+              activeOpacity={0.8}
             >
-              <View 
-                className="p-4 rounded-2xl flex-row items-center justify-center"
-                style={{ backgroundColor: colors.primary }}
+              <View
+                className={`p-4 rounded-2xl items-center justify-center ${canAnalyze ? "bg-primaryDark" : "bg-surface border border-border"}`}
               >
-                <Ionicons name="analytics" size={24} color="white" />
-                <Text className="text-white font-bold text-lg ml-2">
-                  Analyze Symptoms
+                <Text className={`font-bold text-lg ${canAnalyze ? "text-white" : "text-muted"}`}>
+                  See how soon to get care
                 </Text>
               </View>
-            </Pressable>
+            </TouchableOpacity>
             
             {!canAnalyze && selectedSymptoms.length > 0 && (
               <Text className="text-muted text-sm text-center mt-2">
@@ -485,7 +469,7 @@ export default function SymptomsScreen() {
             <Ionicons name="information-circle" size={24} color={colors.warning} />
             <View className="flex-1 ml-3">
               <Text className="text-foreground font-semibold text-sm">Medical Disclaimer</Text>
-              <Text className="text-muted text-xs mt-1 leading-5">
+              <Text className="text-muted text-sm mt-1 leading-5">
                 This tool provides general health information only. It is not a substitute for professional medical advice, diagnosis, or treatment.
               </Text>
             </View>
