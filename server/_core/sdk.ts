@@ -8,6 +8,7 @@ import type { User } from "../../drizzle/schema";
 import * as db from "../db";
 import { safeError } from "../lib/errors";
 import { ENV } from "./env";
+import { assertJwtSecret } from "../lib/jwt-secret";
 import type {
   ExchangeTokenRequest,
   ExchangeTokenResponse,
@@ -137,8 +138,8 @@ class SDKServer {
   }
 
   private getSessionSecret() {
-    const secret = ENV.cookieSecret;
-    return new TextEncoder().encode(secret);
+    assertJwtSecret(ENV.cookieSecret);
+    return new TextEncoder().encode(ENV.cookieSecret);
   }
 
   /**

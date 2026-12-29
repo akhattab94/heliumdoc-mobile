@@ -1,6 +1,9 @@
 import { randomBytes } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { TRPCError } from "@trpc/server";
-import { and, eq, isNull, ne, or } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { SESSION_MS } from "../../shared/const.js";
 import { userCredentials, users, type User } from "../../drizzle/schema";
@@ -8,11 +11,13 @@ import type { TrpcContext } from "../_core/context";
 import { setSessionCookie } from "../_core/cookies";
 import { sdk } from "../_core/sdk";
 import { sendSms, smsConfigured } from "../_core/sms";
-import { protectedProcedure, publicProcedure, router } from "../_core/trpc";
+import { adminProcedure, protectedProcedure, publicProcedure, router } from "../_core/trpc";
 import { getDb } from "../db";
 import { isDuplicateEntry } from "../lib/errors";
+import { normalizeEmail } from "../lib/email";
+import { isLoopbackAddress } from "../lib/loopback";
 import { hashPassword, verifyPassword } from "../lib/passwords";
-import { createPhoneCode, limit, normalizePhone, redeemPhoneCode } from "../lib/sign-in";
+import { createPhoneCode, limit, normalizePhone, phoneLookupValues, redeemPhoneCode } from "../lib/sign-in";
 
 const HOUR = 60 * 60_000;
 const QUARTER_HOUR = 15 * 60_000;
@@ -38,6 +43,27 @@ function parsePhone(input: { phone: string; countryCode: string }): string {
 
 // Many patients share one address on mobile networks, so limits per address are loose and limits per account are tight.
 const address = (ctx: TrpcContext) => ctx.req.ip ?? "unknown";
+
+const emailTaken = () =>
+  new TRPCError({
+    code: "CONFLICT",
+    message: "An account with this email already exists. Sign in, or ask the clinic to help you set a password.",
+  });
+
+async function findUsersByEmail(db: NonNullable<Awaited<ReturnType<typeof getDb>>>, email: string) {
+  return db
+    .select()
+    .from(users)
+    .where(sql`lower(trim(${users.email})) = ${email}`)
+    .orderBy(users.id);
+}
+
+/** Local development only: keep the code off the API and off the log, on this machine. */
+function rememberDevPhoneCode(phone: string, code: string) {
+  const dir = join(tmpdir(), "heliumdoc-dev");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(dir, "otp"), `${phone} ${code}\n`, { mode: 0o600 });
+}
 
 /** Web keeps the session in an httpOnly cookie; the phone apps keep the returned token in secure storage. */
 async function signIn(ctx: TrpcContext, user: User) {
@@ -84,11 +110,13 @@ export const authRouter = router({
       if (smsConfigured() && !(await sendSms(phone, `${code} is your HeliumDoc sign-in code. It expires in 5 minutes. Never share it.`))) {
         throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "We couldn't send the code. Please try again, or use email." });
       }
+      // Never return the code. A local shortcut may keep it on this machine only.
+      if (development && !smsConfigured() && isLoopbackAddress(ctx.req.ip ?? ctx.req.socket.remoteAddress)) {
+        rememberDevPhoneCode(phone, code);
+      }
       return {
         success: true,
         message: "Code sent",
-        // Shown on screen only while developing without an SMS gateway.
-        demoOTP: development && !smsConfigured() ? code : undefined,
       };
     }),
 
@@ -100,16 +128,27 @@ export const authRouter = router({
       await limit(db, "verify-address", address(ctx), 200, HOUR);
       await redeemPhoneCode(db, phone, input.otp);
 
-      // Only accounts created by proving this phone. A number typed into another account proves nothing.
-      const mine = and(eq(users.phone, phone), eq(users.loginMethod, "phone"));
-      let [user] = await db.select().from(users).where(mine).orderBy(users.id).limit(1);
-      if (user) {
-        await db.update(users).set({ lastSignedIn: new Date() }).where(eq(users.id, user.id));
-      } else {
-        const openId = `phone_${randomBytes(16).toString("hex")}`;
-        await db.insert(users).values({ openId, phone, name: input.name || null, loginMethod: "phone" });
-        [user] = await db.select().from(users).where(eq(users.openId, openId)).limit(1);
-      }
+      const lockName = `hd-phone-${phone}`.slice(0, 64);
+      const user = await db.transaction(async (tx) => {
+        await tx.execute(sql`select get_lock(${lockName}, 10)`);
+        try {
+          // Only accounts created by proving this phone. A number typed into another account proves nothing.
+          const variants = phoneLookupValues(phone);
+          const mine = and(inArray(users.phone, variants), eq(users.loginMethod, "phone"));
+          let [found] = await tx.select().from(users).where(mine).orderBy(users.id).limit(1);
+          if (found) {
+            await tx.update(users).set({ lastSignedIn: new Date(), phone }).where(eq(users.id, found.id));
+            found = { ...found, phone, lastSignedIn: new Date() };
+            return found;
+          }
+          const openId = `phone_${randomBytes(16).toString("hex")}`;
+          await tx.insert(users).values({ openId, phone, name: input.name || null, loginMethod: "phone" });
+          [found] = await tx.select().from(users).where(eq(users.openId, openId)).limit(1);
+          return found;
+        } finally {
+          await tx.execute(sql`select release_lock(${lockName})`);
+        }
+      });
       return signIn(ctx, user);
     }),
 
@@ -117,15 +156,16 @@ export const authRouter = router({
     .input(z.object({ email: emailInput, password: z.string().min(1).max(200) }))
     .mutation(async ({ ctx, input }) => {
       const db = await requireDb();
+      const email = normalizeEmail(input.email);
       await limit(db, "login-address", address(ctx), 100, QUARTER_HOUR);
-      await limit(db, "login-email-address", `${input.email} ${address(ctx)}`, 10, QUARTER_HOUR);
-      await limit(db, "login-email", input.email, 50, QUARTER_HOUR);
+      await limit(db, "login-email-address", `${email} ${address(ctx)}`, 10, QUARTER_HOUR);
+      await limit(db, "login-email", email, 50, QUARTER_HOUR);
 
       const [found] = await db
         .select({ hash: userCredentials.passwordHash, user: users })
         .from(userCredentials)
         .innerJoin(users, eq(users.id, userCredentials.userId))
-        .where(eq(userCredentials.email, input.email))
+        .where(eq(userCredentials.email, email))
         .limit(1);
       // One answer for a wrong password and an unknown email, so nobody can test who has an account here.
       if (!(await verifyPassword(input.password, found?.hash))) {
@@ -140,32 +180,67 @@ export const authRouter = router({
     .mutation(async ({ ctx, input }) => {
       const db = await requireDb();
       await limit(db, "register-address", address(ctx), 30, HOUR);
-      const taken = () =>
-        new TRPCError({ code: "CONFLICT", message: "An account with this email already exists. Please sign in instead." });
+      const email = normalizeEmail(input.email);
 
-      // Someone who joined through another sign-in method should keep using it.
-      const [other] = await db
-        .select({ id: users.id })
-        .from(users)
-        .where(and(eq(users.email, input.email), or(ne(users.loginMethod, "email"), isNull(users.loginMethod))))
-        .limit(1);
-      if (other) throw taken();
+      // Any existing row with this address keeps its userId. Credentials are never attached here.
+      const existing = await findUsersByEmail(db, email);
+      if (existing.length > 0) throw emailTaken();
 
       const passwordHash = await hashPassword(input.password);
       const openId = `email_${randomBytes(16).toString("hex")}`;
       try {
         await db.transaction(async (tx) => {
+          const again = await tx
+            .select({ id: users.id })
+            .from(users)
+            .where(sql`lower(trim(${users.email})) = ${email}`)
+            .limit(1);
+          if (again.length > 0) throw emailTaken();
           const [created] = await tx
             .insert(users)
-            .values({ openId, email: input.email, name: input.name, loginMethod: "email" });
-          await tx.insert(userCredentials).values({ userId: created.insertId, email: input.email, passwordHash });
+            .values({ openId, email, name: input.name, loginMethod: "email" });
+          await tx.insert(userCredentials).values({ userId: created.insertId, email, passwordHash });
         });
       } catch (error) {
-        if (isDuplicateEntry(error)) throw taken();
+        if (error instanceof TRPCError) throw error;
+        if (isDuplicateEntry(error)) throw emailTaken();
         throw error;
       }
       const [user] = await db.select().from(users).where(eq(users.openId, openId)).limit(1);
       return signIn(ctx, user);
+    }),
+
+  /**
+   * Admin-operated recovery for an existing email account, including legacy rows that never set a password.
+   * Keeps the existing userId. The operator must already have verified who owns the account.
+   */
+  adminSetEmailPassword: adminProcedure
+    .input(z.object({ email: emailInput, password: newPassword }))
+    .mutation(async ({ input }) => {
+      const db = await requireDb();
+      const email = normalizeEmail(input.email);
+      const matches = await findUsersByEmail(db, email);
+      if (matches.length === 0) throw new TRPCError({ code: "NOT_FOUND", message: "No account uses that email." });
+      if (matches.length > 1) {
+        throw new TRPCError({ code: "CONFLICT", message: "More than one account uses that email. Resolve the duplicates first." });
+      }
+      const user = matches[0];
+      const passwordHash = await hashPassword(input.password);
+      const [creds] = await db.select().from(userCredentials).where(eq(userCredentials.userId, user.id)).limit(1);
+      if (creds) {
+        await db.update(userCredentials).set({ passwordHash, email }).where(eq(userCredentials.userId, user.id));
+      } else {
+        try {
+          await db.insert(userCredentials).values({ userId: user.id, email, passwordHash });
+        } catch (error) {
+          if (isDuplicateEntry(error)) throw emailTaken();
+          throw error;
+        }
+      }
+      if (user.email !== email) {
+        await db.update(users).set({ email }).where(eq(users.id, user.id));
+      }
+      return { success: true, userId: user.id };
     }),
 
   // Update user profile. Email and phone are left out: changing either must first prove the patient controls it.

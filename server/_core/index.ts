@@ -10,6 +10,7 @@ import { createContext } from "./context";
 import { ENV } from "./env";
 import { isAllowedOrigin } from "./origins";
 import { safeError } from "../lib/errors";
+import { assertJwtSecret } from "../lib/jwt-secret";
 
 function isPortAvailable(port: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -31,9 +32,7 @@ async function findAvailablePort(startPort: number = 3000): Promise<number> {
 }
 
 async function startServer() {
-  if (ENV.isProduction && !ENV.cookieSecret) {
-    throw new Error("JWT_SECRET is not set. Without it anyone could sign in as any patient.");
-  }
+  assertJwtSecret();
   if (ENV.isProduction && !smsConfigured()) console.warn("[api] SMS_WEBHOOK_URL is not set: phone sign-in is off");
   const app = express();
   const server = createServer(app);

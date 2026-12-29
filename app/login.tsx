@@ -135,7 +135,7 @@ export default function LoginScreen() {
       const result = await requestOTP.mutateAsync({ phone, countryCode });
       setOtp("");
       setOtpSent(true);
-      setNotice(result.demoOTP ? `Development code: ${result.demoOTP}` : `We sent a code to ${countryCode} ${phone}.`);
+      setNotice(`We sent a code to ${countryCode} ${phone}.`);
     });
   };
 

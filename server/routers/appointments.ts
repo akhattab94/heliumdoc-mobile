@@ -7,7 +7,7 @@ import { isDuplicateEntry } from "../lib/errors";
 import { getOpenSlots, type Slot } from "../lib/slots";
 import { clinicNow } from "../../shared/clinic-time";
 import { CURRENCY, priceVisit } from "../../shared/pricing";
-import { appointments, doctors, hospitals, specialties } from "../../drizzle/schema";
+import { appointments, doctors, hospitals, specialties, users } from "../../drizzle/schema";
 
 type Db = NonNullable<Awaited<ReturnType<typeof getDb>>>;
 
@@ -188,31 +188,34 @@ export const appointmentsRouter = router({
         throw new TRPCError({ code: "BAD_REQUEST", message: "This doctor does not offer video visits." });
       }
 
-      // Stops one account from holding slots that other patients need.
-      const [open] = await db
-        .select({ n: count() })
-        .from(appointments)
-        .where(and(eq(appointments.userId, ctx.user.id), inArray(appointments.status, ["pending", "confirmed"]), gte(appointments.appointmentDate, startOfToday())));
-      if (open.n >= MAX_OPEN_BOOKINGS) {
-        throw new TRPCError({
-          code: "FORBIDDEN",
-          message: `You already have ${MAX_OPEN_BOOKINGS} upcoming bookings. Cancel one before booking another.`,
-        });
-      }
-
       const slot = await requireOpenSlot(db, input.doctorId, input.date, input.startTime);
       const price = priceVisit(doctor, input.consultationType);
-      const [created] = await holdSlot(() =>
-        db.insert(appointments).values({
-          userId: ctx.user.id,
-          doctorId: doctor.id,
-          hospitalId: doctor.hospitalId,
-          appointmentDate: new Date(input.date),
-          ...slot,
-          consultationType: input.consultationType,
-          status: "confirmed",
-          ...price,
-          notes: input.notes,
+      const created = await holdSlot(() =>
+        db.transaction(async (tx) => {
+          // Lock this patient's row so two bookings cannot both pass the ten-visit limit.
+          await tx.select({ id: users.id }).from(users).where(eq(users.id, ctx.user.id)).for("update");
+          const [open] = await tx
+            .select({ n: count() })
+            .from(appointments)
+            .where(and(eq(appointments.userId, ctx.user.id), inArray(appointments.status, ["pending", "confirmed"]), gte(appointments.appointmentDate, startOfToday())));
+          if (open.n >= MAX_OPEN_BOOKINGS) {
+            throw new TRPCError({
+              code: "FORBIDDEN",
+              message: `You already have ${MAX_OPEN_BOOKINGS} upcoming bookings. Cancel one before booking another.`,
+            });
+          }
+          const [row] = await tx.insert(appointments).values({
+            userId: ctx.user.id,
+            doctorId: doctor.id,
+            hospitalId: doctor.hospitalId,
+            appointmentDate: new Date(input.date),
+            ...slot,
+            consultationType: input.consultationType,
+            status: "confirmed",
+            ...price,
+            notes: input.notes,
+          });
+          return row;
         }),
       );
 

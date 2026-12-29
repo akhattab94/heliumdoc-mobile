@@ -23,6 +23,21 @@ export function normalizePhone(countryCode: string, phone: string): string | nul
   return country && /^\+[1-9]\d{9,14}$/.test(full) ? full : null;
 }
 
+/** Stored values that mean the same Qatar/UAE number, including older rows without a country code. */
+export function phoneLookupValues(normalized: string): string[] {
+  const digits = normalized.replace(/\D/g, "");
+  const values = new Set<string>([normalized, digits, `+${digits}`]);
+  for (const country of ["974", "971"]) {
+    if (digits.startsWith(country) && digits.length > country.length) {
+      const local = digits.slice(country.length);
+      values.add(local);
+      values.add(`0${local}`);
+      values.add(`${country}${local}`);
+    }
+  }
+  return [...values];
+}
+
 /** Counts one event and refuses when there have been too many. Shared by every server through the database. */
 export async function limit(db: Db, kind: string, value: string, max: number, windowMs: number): Promise<void> {
   const keyHash = keyed(`rate-${kind}`, value);

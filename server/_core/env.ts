@@ -5,6 +5,7 @@ export const ENV = {
   oAuthServerUrl: process.env.OAUTH_SERVER_URL ?? "",
   ownerOpenId: process.env.OWNER_OPEN_ID ?? "",
   isProduction: process.env.NODE_ENV === "production",
+  isDevelopment: process.env.NODE_ENV === "development",
   // Text messages: see _core/sms.ts. Phone sign-in is switched off until this is set.
   smsWebhookUrl: process.env.SMS_WEBHOOK_URL ?? "",
   smsWebhookToken: process.env.SMS_WEBHOOK_TOKEN ?? "",

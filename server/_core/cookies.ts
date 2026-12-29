@@ -27,13 +27,17 @@ function getLegacyDomain(hostname: string | undefined): string | undefined {
   return parts.length < 3 ? undefined : "." + parts.slice(-2).join(".");
 }
 
-/** The cookie belongs to the API's own host only, so other sites on the same domain never receive it. */
+/**
+ * The cookie belongs to the API's own host only, so other sites on the same domain never receive it.
+ *
+ * SameSite=Lax: the web app and this API share a site (same host, or sibling preview hosts under one
+ * parent). Native apps send a Bearer token and do not use this cookie. Cross-site cookies are not required.
+ */
 export function getSessionCookieOptions(
   req: Request,
 ): Pick<CookieOptions, "httpOnly" | "path" | "sameSite" | "secure"> {
   const secure = isSecureRequest(req);
-  // Browsers drop SameSite=None cookies that are not Secure, which would break sign-in over plain http in development.
-  return { httpOnly: true, path: "/", sameSite: secure ? "none" : "lax", secure };
+  return { httpOnly: true, path: "/", sameSite: "lax", secure };
 }
 
 export function setSessionCookie(req: Request, res: Response, token: string, maxAge: number) {
